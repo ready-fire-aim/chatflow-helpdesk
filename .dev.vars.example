@@ -1,0 +1,3 @@
+# Secrets prompted during 1-click "Deploy to Cloudflare" setup:
+HELPDESK_SETUP_PASSWORD=""
+RESEND_API_KEY=""

@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "helpdesk",
+  "main": "src/cloudflare/worker-entry.ts",
+  "compatibility_date": "2026-01-15",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "observability": {
+    "enabled": true
+  },
+  "workers_dev": true,
+  "preview_urls": false,
+  "previews": {},
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "helpdesk-db",
+      "migrations_dir": "src/db/d1-migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "helpdesk-files"
+    }
+  ],
+  "triggers": {
+    "crons": ["*/2 * * * *"]
+  },
+  "vars": {
+    "NEXT_PUBLIC_APP_NAME": "HelpDesk",
+    "STORAGE_PROVIDER": "r2",
+    "RESEND_FROM": "HelpDesk <onboarding@resend.dev>"
+  }
+}

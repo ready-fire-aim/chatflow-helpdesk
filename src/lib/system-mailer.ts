@@ -1,0 +1,177 @@
+import { and, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { mailboxConnections, mailboxes } from "@/db/schema";
+import { getEnvVar } from "@/cloudflare/env";
+import { sendViaMailboxProvider } from "@/lib/mailbox/router";
+import { buildRfc5322Mime } from "@/workers/email-outbound";
+
+export interface SystemEmailOptions {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}
+
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+async function findFallbackConnectedMailbox() {
+  const [row] = await db
+    .select({
+      mailboxId: mailboxes.id,
+      organizationId: mailboxes.organizationId,
+      email: mailboxes.email,
+      name: mailboxes.name,
+    })
+    .from(mailboxConnections)
+    .innerJoin(mailboxes, eq(mailboxConnections.mailboxId, mailboxes.id))
+    .where(
+      and(
+        eq(mailboxConnections.status, "connected"),
+        eq(mailboxes.isActive, true)
+      )
+    )
+    .limit(1);
+  return row ?? null;
+}
+
+/**
+ * Checks whether Resend HTTPS transactional email is configured.
+ * Cloudflare Workers cannot open raw outbound SMTP port 587/465 sockets.
+ */
+export function isSystemSmtpConfigured(): boolean {
+  return Boolean(getEnvVar("RESEND_API_KEY"));
+}
+
+/**
+ * Checks whether system emails can be sent either via Resend HTTPS API
+ * or via an already-connected OAuth mailbox (Gmail / Outlook / Zoho over HTTPS).
+ */
+export async function canSendSystemEmail(): Promise<boolean> {
+  if (isSystemSmtpConfigured()) return true;
+  try {
+    return Boolean(await findFallbackConnectedMailbox());
+  } catch {
+    return false;
+  }
+}
+
+export async function sendSystemEmail(options: SystemEmailOptions): Promise<void> {
+  const resendApiKey = getEnvVar("RESEND_API_KEY");
+  const from =
+    getEnvVar("RESEND_FROM") ||
+    getEnvVar("SYSTEM_FROM_EMAIL") ||
+    getEnvVar("SMTP_FROM") ||
+    "HelpDesk <onboarding@resend.dev>";
+
+  if (resendApiKey) {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${resendApiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from,
+        to: [options.to],
+        subject: options.subject,
+        html: options.html,
+        text: options.text,
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(`Resend API error (${res.status}): ${errText}`);
+    }
+    return;
+  }
+
+  // Fallback: send over HTTPS REST via a connected Gmail / Outlook / Zoho OAuth mailbox
+  const fallbackMailbox = await findFallbackConnectedMailbox();
+  if (!fallbackMailbox) {
+    throw new Error(
+      "System email is not configured. Set RESEND_API_KEY in Cloudflare Worker Secrets or connect a Gmail/Outlook/Zoho mailbox in Settings."
+    );
+  }
+
+  const rawMime = await buildRfc5322Mime({
+    fromName: fallbackMailbox.name || "HelpDesk",
+    fromEmail: fallbackMailbox.email,
+    to: [options.to],
+    subject: options.subject,
+    bodyHtml: options.html,
+    bodyText: options.text,
+  });
+
+  await sendViaMailboxProvider({
+    mailboxId: fallbackMailbox.mailboxId,
+    organizationId: fallbackMailbox.organizationId,
+    rawMime,
+  });
+}
+
+export async function sendPasswordResetEmail(params: {
+  to: string;
+  name?: string | null;
+  resetUrl: string;
+  expiresInMinutes: number;
+}): Promise<void> {
+  const appName = getEnvVar("NEXT_PUBLIC_APP_NAME", "HelpDesk");
+  const greetingName = params.name?.trim()
+    ? ` ${escapeHtml(params.name.trim())}`
+    : "";
+  const safeUrl = escapeHtml(params.resetUrl);
+  const safeAppName = escapeHtml(appName);
+
+  const subject = `Reset your ${appName} password`;
+
+  const text = [
+    `Hi${params.name?.trim() ? ` ${params.name.trim()}` : ""},`,
+    "",
+    `We received a request to reset your ${appName} password.`,
+    `Use the link below to set a new password (expires in ${params.expiresInMinutes} minutes):`,
+    "",
+    params.resetUrl,
+    "",
+    "If you didn't request this, you can safely ignore this email.",
+  ].join("\n");
+
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; color: #0f172a;">
+      <div style="border: 1px solid #e2e8f0; border-radius: 12px; padding: 28px; background: #ffffff;">
+        <h2 style="margin: 0 0 12px; font-size: 18px; color: #0f172a;">Reset your ${safeAppName} password</h2>
+        <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.6; color: #334155;">
+          Hi${greetingName}, we received a request to reset your password. Click the button below to choose a new password.
+        </p>
+        <div style="margin: 24px 0;">
+          <a href="${safeUrl}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; font-weight: 600; font-size: 14px; padding: 11px 20px; border-radius: 8px;">
+            Reset Password
+          </a>
+        </div>
+        <p style="margin: 0 0 12px; font-size: 12px; line-height: 1.5; color: #64748b;">
+          This link expires in ${params.expiresInMinutes} minutes and can only be used once. If the button doesn't work, copy and paste this URL into your browser:
+        </p>
+        <p style="margin: 0 0 18px; font-size: 12px; word-break: break-all; color: #2563eb;">
+          <a href="${safeUrl}" style="color: #2563eb;">${safeUrl}</a>
+        </p>
+        <p style="margin: 0; font-size: 12px; color: #94a3b8; border-top: 1px solid #f1f5f9; padding-top: 14px;">
+          If you didn't request a password reset, you can safely ignore this email.
+        </p>
+      </div>
+    </div>
+  `;
+
+  await sendSystemEmail({
+    to: params.to,
+    subject,
+    text,
+    html,
+  });
+}
