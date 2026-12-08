@@ -190,6 +190,26 @@ export default function SharedInboxPage() {
   const [selectedId, setSelectedId] = React.useState<string | null>(
     urlConversationId
   );
+  const [copiedTicketLink, setCopiedTicketLink] = React.useState(false);
+
+  React.useEffect(() => {
+    setCopiedTicketLink(false);
+  }, [selectedId]);
+
+  const selectConversation = React.useCallback(
+    (id: string | null) => {
+      setSelectedId(id);
+      const nextParams = new URLSearchParams(searchParams.toString());
+      if (id) {
+        nextParams.set("conversationId", id);
+      } else {
+        nextParams.delete("conversationId");
+      }
+      const qs = nextParams.toString();
+      router.replace(qs ? `/inbox?${qs}` : "/inbox", { scroll: false });
+    },
+    [router, searchParams]
+  );
 
   React.useEffect(() => {
     if (urlConversationId) {
@@ -1238,9 +1258,14 @@ export default function SharedInboxPage() {
         setNewConvBodyHtml("");
         setNewConvBodyText("");
         if (isComposeNewParam) {
-          router.replace(`/inbox?folder=${newConvStatus === "closed" ? "closed" : "open"}`);
+          router.replace(
+            `/inbox?folder=${newConvStatus === "closed" ? "closed" : "open"}&conversationId=${encodeURIComponent(data.conversationId)}`,
+            { scroll: false }
+          );
+          setSelectedId(data.conversationId);
+        } else {
+          selectConversation(data.conversationId);
         }
-        setSelectedId(data.conversationId);
         if (data.messageId) {
           setPendingSendMsgId(data.messageId);
           setUndoCountdown(data.undoWindowSeconds || 15);
@@ -1321,7 +1346,7 @@ export default function SharedInboxPage() {
       } else if (e.key === "Enter" || e.key === "o") {
         if (!selectedId && conversationsList[focusedIndex]) {
           e.preventDefault();
-          setSelectedId(conversationsList[focusedIndex].id);
+          selectConversation(conversationsList[focusedIndex].id);
         }
       } else if (e.key === "x") {
         if (!selectedId && conversationsList[focusedIndex]) {
@@ -1385,7 +1410,7 @@ export default function SharedInboxPage() {
         } else if (composerMode) {
           setComposerMode(null);
         } else if (selectedId) {
-          setSelectedId(null);
+          selectConversation(null);
         } else if (selectedIds.length > 0) {
           setSelectedIds([]);
         }
@@ -1406,6 +1431,7 @@ export default function SharedInboxPage() {
     openStatusMenu,
     openPriorityMenu,
     openTagMenu,
+    selectConversation,
   ]);
 
   const closeNewComposeModal = () => {
@@ -1760,7 +1786,7 @@ export default function SharedInboxPage() {
                 <div
                   key={conv.id}
                   onMouseEnter={() => prefetchConversation(conv.id)}
-                  onClick={() => setSelectedId(conv.id)}
+                  onClick={() => selectConversation(conv.id)}
                   className={cn(
                     "group relative grid grid-cols-[36px_210px_1fr_90px_120px] items-center px-4 py-3 transition-colors cursor-pointer",
                     !conv.isReadByAgent
@@ -1894,7 +1920,7 @@ export default function SharedInboxPage() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSelectedId(conv.id);
+                          selectConversation(conv.id);
                           setComposerMode("reply");
                         }}
                         className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-blue-600 cursor-pointer"
@@ -2001,7 +2027,7 @@ export default function SharedInboxPage() {
               variant="outline"
               size="sm"
               onClick={() => {
-                setSelectedId(null);
+                selectConversation(null);
                 loadConversations();
               }}
               className="gap-1 font-semibold text-slate-700"
@@ -2077,7 +2103,7 @@ export default function SharedInboxPage() {
                     method: "DELETE",
                   }).then(() => {
                     invalidateCached(`conv:${selectedConversation.id}`);
-                    setSelectedId(null);
+                    selectConversation(null);
                     loadConversations({ force: true });
                     notifyCountsChanged();
                   });
@@ -2280,6 +2306,41 @@ export default function SharedInboxPage() {
                 <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs font-bold text-slate-700">
                   #{selectedConversation.number}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ticketPath = `/conversations/${
+                      selectedConversation.number || selectedConversation.id
+                    }`;
+                    const fullUrl =
+                      typeof window !== "undefined"
+                        ? `${window.location.origin}${ticketPath}`
+                        : ticketPath;
+                    navigator.clipboard?.writeText(fullUrl).then(() => {
+                      setCopiedTicketLink(true);
+                      setTimeout(() => setCopiedTicketLink(false), 2000);
+                    }).catch(() => {});
+                  }}
+                  title={`Copy direct link to ticket #${selectedConversation.number}`}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                    copiedTicketLink
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  )}
+                >
+                  {copiedTicketLink ? (
+                    <>
+                      <Check className="h-3 w-3" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="h-3 w-3" />
+                      <span>Copy link</span>
+                    </>
+                  )}
+                </button>
                 <h1 className="text-base font-bold text-slate-900">
                   {selectedConversation.subject}
                 </h1>
@@ -3280,7 +3341,7 @@ export default function SharedInboxPage() {
         customerName={selectedConversation.customerName}
         currentConversationId={selectedConversation.id}
         customFields={selectedConversation.customFields}
-        onSelectConversation={(id) => setSelectedId(id)}
+        onSelectConversation={(id) => selectConversation(id)}
       />
       {newComposeModalNode}
 

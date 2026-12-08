@@ -4,6 +4,7 @@ import { getEnvVar } from "@/cloudflare/env";
 
 const PROTECTED_PREFIXES = [
   "/inbox",
+  "/conversations",
   "/settings",
   "/customers",
   "/workflows",
@@ -99,7 +100,7 @@ export async function middleware(request: NextRequest) {
 
     if (!isValid) {
       const loginUrl = buildPublicUrl("/login", request);
-      loginUrl.searchParams.set("callbackUrl", pathname);
+      loginUrl.searchParams.set("callbackUrl", `${pathname}${request.nextUrl.search}`);
       const response = NextResponse.redirect(loginUrl);
       if (sessionToken) {
         response.cookies.delete("hs_session");
@@ -114,6 +115,7 @@ export async function middleware(request: NextRequest) {
 export const config = {
   matcher: [
     "/inbox/:path*",
+    "/conversations/:path*",
     "/settings/:path*",
     "/customers/:path*",
     "/workflows/:path*",
