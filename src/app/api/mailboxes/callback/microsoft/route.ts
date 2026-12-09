@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createHmac } from "crypto";
 import { eq } from "drizzle-orm";
 import { db as publicDb, getTenantDb } from "@/db";
-import { gmailWatchStates, mailboxConnections, mailboxes, organizations } from "@/db/schema";
+import { gmailWatchStates, mailboxConnections, mailboxes, mailboxSyncStates, organizations } from "@/db/schema";
 import { encryptOAuthTokens } from "@/lib/crypto/tokens";
 import { recordAuditLog } from "@/lib/audit";
 import { emitDomainEvent } from "@/lib/events/outbox";
@@ -10,6 +10,8 @@ import {
   createMailSubscription,
   exchangeMicrosoftAuthCode,
   fetchMicrosoftProfile,
+  getLatestOutlookDeltaLinks,
+  serializeOutlookDeltaCursor,
 } from "@/lib/outlook/client";
 import {
   consumeMailboxConnectToken,
@@ -275,20 +277,77 @@ export async function GET(request: NextRequest) {
         }
       }
 
-      try {
-        await enqueueTenantJob(QUEUE_NAMES.OUTLOOK_SYNC, {
-          organizationId: orgId,
+      const [existingSyncState] = await db
+        .select({
+          id: mailboxSyncStates.id,
+          initialSyncCompleted: mailboxSyncStates.initialSyncCompleted,
+        })
+        .from(mailboxSyncStates)
+        .where(eq(mailboxSyncStates.mailboxId, mailboxId))
+        .limit(1);
+
+      if (!existingSyncState?.initialSyncCompleted) {
+        // New connection: anchor delta cursor at NOW ($deltatoken=latest) so older emails are skipped
+        const cursor = await getLatestOutlookDeltaLinks({
           mailboxId,
-          mode: "initial",
-          source: "microsoft_oauth_callback",
-        });
-      } catch {
-        startBackgroundOutlookSync({
           organizationId: orgId,
-          mailboxId,
-          mode: "initial",
-          source: "microsoft_oauth_callback",
+          mailboxEmail: targetMailboxEmail,
+        }).catch((err) => {
+          console.warn(
+            `[microsoft-callback] Failed to fetch latest deltaLink for ${mailboxId}:`,
+            err
+          );
+          return null;
         });
+
+        if (cursor?.inboxDeltaLink) {
+          const now = new Date();
+          const serializedCursor = serializeOutlookDeltaCursor(cursor);
+          await db
+            .insert(mailboxSyncStates)
+            .values({
+              organizationId: orgId,
+              mailboxId,
+              lastHistoryId: serializedCursor,
+              initialSyncCompleted: true,
+              syncStatus: "idle",
+              lastSuccessfulSyncAt: now,
+              lastSyncError: null,
+              consecutiveFailures: 0,
+              syncProgress: null,
+              updatedAt: now,
+            })
+            .onConflictDoUpdate({
+              target: mailboxSyncStates.mailboxId,
+              set: {
+                lastHistoryId: serializedCursor,
+                initialSyncCompleted: true,
+                syncStatus: "idle",
+                lastSuccessfulSyncAt: now,
+                lastSyncError: null,
+                consecutiveFailures: 0,
+                syncProgress: null,
+                updatedAt: now,
+              },
+            });
+        }
+      } else {
+        // Reauthorize: preserve existing cursor and run incremental catch-up
+        try {
+          await enqueueTenantJob(QUEUE_NAMES.OUTLOOK_SYNC, {
+            organizationId: orgId,
+            mailboxId,
+            mode: "incremental",
+            source: "microsoft_oauth_reauth_callback",
+          });
+        } catch {
+          startBackgroundOutlookSync({
+            organizationId: orgId,
+            mailboxId,
+            mode: "incremental",
+            source: "microsoft_oauth_reauth_callback",
+          });
+        }
       }
 
       await emitDomainEvent(db, {

@@ -2,14 +2,18 @@ import { NextRequest, NextResponse } from "next/server";
 import { createHmac } from "crypto";
 import { eq } from "drizzle-orm";
 import { db as publicDb, getTenantDb } from "@/db";
-import { mailboxConnections, mailboxes, organizations } from "@/db/schema";
+import { mailboxConnections, mailboxes, mailboxSyncStates, organizations } from "@/db/schema";
 import { encryptOAuthTokens } from "@/lib/crypto/tokens";
 import { recordAuditLog } from "@/lib/audit";
 import { emitDomainEvent } from "@/lib/events/outbox";
 import {
   encodeZohoProviderAccountId,
   exchangeZohoAuthCode,
+  findInboxFolder,
+  findSentFolder,
   listZohoAccounts,
+  listZohoFolders,
+  serializeZohoDeltaCursor,
   ZOHO_MAIL_SCOPES,
 } from "@/lib/zoho/client";
 import {
@@ -247,20 +251,86 @@ export async function GET(request: NextRequest) {
         })
         .where(eq(mailboxes.id, mailboxId));
 
-      try {
-        await enqueueTenantJob(QUEUE_NAMES.ZOHO_SYNC, {
-          organizationId: orgId,
+      const [existingSyncState] = await db
+        .select({
+          id: mailboxSyncStates.id,
+          initialSyncCompleted: mailboxSyncStates.initialSyncCompleted,
+        })
+        .from(mailboxSyncStates)
+        .where(eq(mailboxSyncStates.mailboxId, mailboxId))
+        .limit(1);
+
+      if (!existingSyncState?.initialSyncCompleted) {
+        // New connection: anchor Zoho cursor timestamps at NOW so older emails are skipped
+        const folders = await listZohoFolders({
           mailboxId,
-          mode: "initial",
-          source: "zoho_oauth_callback",
-        });
-      } catch {
-        startBackgroundZohoSync({
           organizationId: orgId,
-          mailboxId,
-          mode: "initial",
-          source: "zoho_oauth_callback",
+          accountId: String(primary.accountId),
+        }).catch((err) => {
+          console.warn(
+            `[zoho-callback] Failed to list Zoho folders for ${mailboxId}:`,
+            err
+          );
+          return null;
         });
+
+        const nowMs = Date.now();
+        const now = new Date(nowMs);
+        const inboxFolder = folders ? findInboxFolder(folders) : undefined;
+        const sentFolder = folders ? findSentFolder(folders) : undefined;
+        const serializedCursor = serializeZohoDeltaCursor({
+          dc: tokenData.dc,
+          accountId: String(primary.accountId),
+          inboxFolderId: inboxFolder?.folderId || null,
+          sentFolderId: sentFolder?.folderId || null,
+          lastInboxReceivedTime: nowMs,
+          lastSentReceivedTime: nowMs,
+        });
+
+        await db
+          .insert(mailboxSyncStates)
+          .values({
+            organizationId: orgId,
+            mailboxId,
+            lastHistoryId: serializedCursor,
+            initialSyncCompleted: true,
+            syncStatus: "idle",
+            lastSuccessfulSyncAt: now,
+            lastSyncError: null,
+            consecutiveFailures: 0,
+            syncProgress: null,
+            updatedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: mailboxSyncStates.mailboxId,
+            set: {
+              lastHistoryId: serializedCursor,
+              initialSyncCompleted: true,
+              syncStatus: "idle",
+              lastSuccessfulSyncAt: now,
+              lastSyncError: null,
+              consecutiveFailures: 0,
+              syncProgress: null,
+              updatedAt: now,
+            },
+          });
+      } else {
+        // Reauthorize: keep existing cursor timestamps and run incremental catch-up
+        try {
+          await enqueueTenantJob(QUEUE_NAMES.ZOHO_SYNC, {
+            organizationId: orgId,
+            mailboxId,
+            mode: "incremental",
+            source: "zoho_oauth_reauth_callback",
+          });
+        } catch {
+          startBackgroundZohoSync({
+            organizationId: orgId,
+            mailboxId,
+            mode: "incremental",
+            source: "zoho_oauth_reauth_callback",
+          });
+        }
       }
 
       await emitDomainEvent(db, {

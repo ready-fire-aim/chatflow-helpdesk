@@ -405,6 +405,34 @@ export async function listFolderDelta(params: {
   return { messages, deltaLink };
 }
 
+/**
+ * Retrieves current Microsoft Graph delta links anchored at NOW ($deltatoken=latest)
+ * for Inbox and SentItems without downloading any historical messages.
+ */
+export async function getLatestOutlookDeltaLinks(params: {
+  mailboxId: string;
+  organizationId: string;
+  mailboxEmail: string;
+}): Promise<OutlookDeltaCursor> {
+  const fetchLatestFor = async (
+    folder: "Inbox" | "SentItems"
+  ): Promise<string | null> => {
+    const basePath = `${mailboxUserPath(params.mailboxEmail)}/mailFolders('${folder}')/messages/delta`;
+    const url = `${GRAPH_BASE}${basePath}?$deltatoken=latest&$select=${encodeURIComponent(MESSAGE_SELECT)}`;
+    const page = await graphFetch<{
+      "@odata.deltaLink"?: string;
+    }>(params.mailboxId, params.organizationId, url);
+    return page["@odata.deltaLink"] || null;
+  };
+
+  const [inboxDeltaLink, sentDeltaLink] = await Promise.all([
+    fetchLatestFor("Inbox"),
+    fetchLatestFor("SentItems").catch(() => null),
+  ]);
+
+  return { inboxDeltaLink, sentDeltaLink };
+}
+
 export async function getMessageAttachments(params: {
   mailboxId: string;
   organizationId: string;

@@ -2,11 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { createHmac } from "crypto";
 import { eq } from "drizzle-orm";
 import { db as publicDb, getTenantDb } from "@/db";
-import { gmailWatchStates, mailboxConnections, mailboxes, organizations } from "@/db/schema";
+import { gmailWatchStates, mailboxConnections, mailboxes, mailboxSyncStates, organizations } from "@/db/schema";
 import { encryptOAuthTokens } from "@/lib/crypto/tokens";
 import { recordAuditLog } from "@/lib/audit";
 import { emitDomainEvent } from "@/lib/events/outbox";
-import { watchMailbox } from "@/lib/gmail/client";
+import { getMailboxProfile, watchMailbox } from "@/lib/gmail/client";
 import {
   consumeMailboxConnectToken,
   doesAuthorizedEmailMatchMailbox,
@@ -259,16 +259,18 @@ export async function GET(request: NextRequest) {
         .set({ isActive: true, updatedAt: new Date() })
         .where(eq(mailboxes.id, mailboxId));
 
-      // 6. Register Google Cloud Pub/Sub watch (if configured) and enqueue initial sync
+      // 6. Register Google Cloud Pub/Sub watch (if configured) and capture current historyId
       const topicName =
         process.env.GOOGLE_PUBSUB_TOPIC ||
         (process.env.GOOGLE_CLOUD_PROJECT_ID && process.env.GOOGLE_PUBSUB_TOPIC_NAME
           ? `projects/${process.env.GOOGLE_CLOUD_PROJECT_ID}/topics/${process.env.GOOGLE_PUBSUB_TOPIC_NAME}`
           : process.env.GOOGLE_PUBSUB_TOPIC_NAME || "");
 
+      let watchHistoryId: string | null = null;
       if (topicName && !topicName.includes("your-gcp-project-id")) {
         try {
           const watchRes = await watchMailbox(mailboxId, topicName, orgId);
+          watchHistoryId = watchRes.historyId || null;
           const expirationDate = new Date(Number(watchRes.expiration));
           await db
             .insert(gmailWatchStates)
@@ -300,31 +302,90 @@ export async function GET(request: NextRequest) {
         }
       }
 
-      try {
-        await enqueueTenantJob(
-          QUEUE_NAMES.GMAIL_SYNC,
-          {
-            organizationId: orgId,
-            mailboxId,
-            mode: "initial",
-            source: "oauth_callback",
-          },
-          {
-            singletonKey: `gmail-sync-${mailboxId}`,
-            expireInSeconds: 600,
-          }
-        );
-      } catch (syncQueueErr) {
-        console.warn("[google-callback] Failed to enqueue initial sync job:", syncQueueErr);
-      }
+      // Check if this mailbox already completed initial setup (Reauthorize vs New Connection)
+      const [existingSyncState] = await db
+        .select({
+          id: mailboxSyncStates.id,
+          initialSyncCompleted: mailboxSyncStates.initialSyncCompleted,
+        })
+        .from(mailboxSyncStates)
+        .where(eq(mailboxSyncStates.mailboxId, mailboxId))
+        .limit(1);
 
-      // Also start immediate in-process chunked background sync with live SSE progress
-      startBackgroundGmailSync({
-        organizationId: orgId,
-        mailboxId,
-        mode: "initial",
-        source: "oauth_callback_immediate",
-      });
+      if (!existingSyncState?.initialSyncCompleted) {
+        // New connection: anchor cursor at NOW so older emails are skipped
+        const profileRes = watchHistoryId
+          ? null
+          : await getMailboxProfile(mailboxId, orgId).catch((err) => {
+              console.warn(
+                `[google-callback] Failed to fetch profile historyId for ${mailboxId}:`,
+                err
+              );
+              return null;
+            });
+        const currentHistoryId =
+          watchHistoryId || profileRes?.historyId || null;
+
+        if (currentHistoryId) {
+          const now = new Date();
+          await db
+            .insert(mailboxSyncStates)
+            .values({
+              organizationId: orgId,
+              mailboxId,
+              lastHistoryId: currentHistoryId,
+              initialSyncCompleted: true,
+              syncStatus: "idle",
+              lastSuccessfulSyncAt: now,
+              lastSyncError: null,
+              consecutiveFailures: 0,
+              syncProgress: null,
+              updatedAt: now,
+            })
+            .onConflictDoUpdate({
+              target: mailboxSyncStates.mailboxId,
+              set: {
+                lastHistoryId: currentHistoryId,
+                initialSyncCompleted: true,
+                syncStatus: "idle",
+                lastSuccessfulSyncAt: now,
+                lastSyncError: null,
+                consecutiveFailures: 0,
+                syncProgress: null,
+                updatedAt: now,
+              },
+            });
+        }
+      } else {
+        // Reauthorizing an existing mailbox: preserve its lastHistoryId and run incremental catch-up
+        try {
+          await enqueueTenantJob(
+            QUEUE_NAMES.GMAIL_SYNC,
+            {
+              organizationId: orgId,
+              mailboxId,
+              mode: "incremental",
+              source: "oauth_reauth_callback",
+            },
+            {
+              singletonKey: `gmail-sync-${mailboxId}`,
+              expireInSeconds: 600,
+            }
+          );
+        } catch (syncQueueErr) {
+          console.warn(
+            "[google-callback] Failed to enqueue incremental sync job:",
+            syncQueueErr
+          );
+        }
+
+        startBackgroundGmailSync({
+          organizationId: orgId,
+          mailboxId,
+          mode: "incremental",
+          source: "oauth_reauth_callback_immediate",
+        });
+      }
     }
 
     await recordAuditLog({

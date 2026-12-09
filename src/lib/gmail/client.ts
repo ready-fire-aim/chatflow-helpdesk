@@ -432,6 +432,27 @@ export async function listMessages(
 }
 
 /**
+ * Fetches the mailbox's live Gmail profile (emailAddress, totals, and current historyId)
+ * without downloading any message bodies.
+ */
+export async function getMailboxProfile(
+  mailboxId: string,
+  organizationId?: string
+): Promise<{
+  emailAddress: string;
+  messagesTotal: number;
+  threadsTotal: number;
+  historyId: string;
+}> {
+  return gmailFetch<{
+    emailAddress: string;
+    messagesTotal: number;
+    threadsTotal: number;
+    historyId: string;
+  }>(mailboxId, "profile", {}, organizationId);
+}
+
+/**
  * Registers a Google Cloud Pub/Sub topic to watch for mailbox changes.
  */
 export async function watchMailbox(

@@ -53,12 +53,13 @@ function ConnectResultContent() {
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs text-emerald-900 space-y-1">
               <div className="flex items-center gap-1.5 font-semibold text-emerald-800">
                 <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" />
-                <span>Authorization Confirmed</span>
+                <span>Ready for New Emails</span>
               </div>
               <p className="text-emerald-800 leading-relaxed">
                 Your main HelpDesk window has automatically updated to{" "}
-                <strong>Connected</strong> and started syncing. You may safely
-                close this browser tab and return to your main Chrome profile.
+                <strong>Connected</strong>. Ready to receive new emails going
+                forward (older emails were skipped). You can backfill history
+                anytime via Full Sync.
               </p>
             </div>
 

@@ -1200,8 +1200,8 @@ export default function SettingsPage() {
       setMailboxBanner({
         type: "success",
         message: connectedEmail
-          ? `Mailbox ${connectedEmail} has been authorized and connected.`
-          : "Mailbox connected successfully.",
+          ? `Mailbox ${connectedEmail} is connected — new emails will sync automatically (older emails were skipped).`
+          : "Mailbox connected — new emails will sync automatically (older emails were skipped).",
       });
       loadMailboxes();
       loadAuditLogs();
