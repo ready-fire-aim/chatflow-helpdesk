@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac } from "crypto";
 import { eq } from "drizzle-orm";
-import { getTenantDb } from "@/db";
-import { mailboxConnections, mailboxes } from "@/db/schema";
+import { db as publicDb, getTenantDb } from "@/db";
+import { mailboxConnections, mailboxes, organizations } from "@/db/schema";
 import { encryptOAuthTokens } from "@/lib/crypto/tokens";
 import { recordAuditLog } from "@/lib/audit";
 import { emitDomainEvent } from "@/lib/events/outbox";
@@ -12,6 +12,10 @@ import {
   listZohoAccounts,
   ZOHO_MAIL_SCOPES,
 } from "@/lib/zoho/client";
+import {
+  consumeMailboxConnectToken,
+  doesAuthorizedEmailMatchMailbox,
+} from "@/lib/mailbox/connect-token";
 import { enqueueTenantJob } from "@/workers/boss";
 import { startBackgroundZohoSync } from "@/workers/zoho-sync";
 import { QUEUE_NAMES } from "@/workers/queues";
@@ -22,6 +26,19 @@ const SECRET =
   process.env.AUTH_SECRET ||
   "dev-secret-key-storage-32-chars-min";
 
+function tryPeekConnectToken(stateParam: string | null): string {
+  if (!stateParam) return "";
+  try {
+    const wrapper = JSON.parse(
+      Buffer.from(stateParam, "base64url").toString("utf8")
+    );
+    const data = JSON.parse(wrapper?.data || "{}");
+    return typeof data?.connectToken === "string" ? data.connectToken : "";
+  } catch {
+    return "";
+  }
+}
+
 export async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get("code");
@@ -29,8 +46,19 @@ export async function GET(request: NextRequest) {
   const stateParam = searchParams.get("state");
   const location = searchParams.get("location") || searchParams.get("accounts-server");
   const publicOrigin = resolvePublicOrigin(request);
+  const peekedConnectToken = tryPeekConnectToken(stateParam);
 
   if (error || !code || !stateParam) {
+    if (peekedConnectToken) {
+      return NextResponse.redirect(
+        new URL(
+          `/connect/mailbox/${encodeURIComponent(peekedConnectToken)}?error=${encodeURIComponent(
+            error || "oauth_cancelled"
+          )}`,
+          publicOrigin
+        )
+      );
+    }
     return NextResponse.redirect(
       new URL(
         `/settings?tab=mailboxes&error=${encodeURIComponent(
@@ -40,6 +68,8 @@ export async function GET(request: NextRequest) {
       )
     );
   }
+
+  let parsedConnectToken = peekedConnectToken;
 
   try {
     const parsedStateWrapper = JSON.parse(
@@ -52,7 +82,9 @@ export async function GET(request: NextRequest) {
     if (parsedStateWrapper.sig !== expectedSig) {
       return NextResponse.redirect(
         new URL(
-          "/settings?tab=mailboxes&error=invalid_oauth_state",
+          parsedConnectToken
+            ? "/connect/mailbox/result?status=error&message=Invalid+or+expired+OAuth+state"
+            : "/settings?tab=mailboxes&error=invalid_oauth_state",
           publicOrigin
         )
       );
@@ -64,7 +96,10 @@ export async function GET(request: NextRequest) {
       mailboxId,
       redirectUri: stateRedirectUri,
       accountsBase: stateAccountsBase,
+      connectToken,
     } = stateObj;
+    parsedConnectToken =
+      typeof connectToken === "string" ? connectToken : parsedConnectToken;
     const db = getTenantDb(orgId);
 
     const configuredRedirectUri = process.env.ZOHO_MAILBOX_REDIRECT_URI;
@@ -96,7 +131,9 @@ export async function GET(request: NextRequest) {
     if (!primary?.accountId) {
       return NextResponse.redirect(
         new URL(
-          "/settings?tab=mailboxes&error=zoho_no_account",
+          parsedConnectToken
+            ? "/connect/mailbox/result?status=error&message=No+Zoho+Mail+account+found"
+            : "/settings?tab=mailboxes&error=zoho_no_account",
           publicOrigin
         )
       );
@@ -109,6 +146,51 @@ export async function GET(request: NextRequest) {
     )
       .trim()
       .toLowerCase();
+
+    let targetMailboxName = "";
+    if (mailboxId) {
+      const [mbRow] = await db
+        .select({
+          name: mailboxes.name,
+          email: mailboxes.email,
+          aliases: mailboxes.aliases,
+        })
+        .from(mailboxes)
+        .where(eq(mailboxes.id, mailboxId))
+        .limit(1);
+
+      if (!mbRow) {
+        return NextResponse.redirect(
+          new URL(
+            parsedConnectToken
+              ? "/connect/mailbox/result?status=error&message=Target+mailbox+no+longer+exists"
+              : "/settings?tab=mailboxes&error=mailbox_not_found",
+            publicOrigin
+          )
+        );
+      }
+
+      targetMailboxName = mbRow.name;
+      if (
+        parsedConnectToken &&
+        !doesAuthorizedEmailMatchMailbox({
+          authorizedEmail: accountEmail,
+          mailboxEmail: mbRow.email,
+          aliases: mbRow.aliases,
+        })
+      ) {
+        return NextResponse.redirect(
+          new URL(
+            `/connect/mailbox/${encodeURIComponent(
+              parsedConnectToken
+            )}?error=email_mismatch&actual=${encodeURIComponent(
+              accountEmail
+            )}&expected=${encodeURIComponent(mbRow.email)}`,
+            publicOrigin
+          )
+        );
+      }
+    }
 
     const encrypted = encryptOAuthTokens({
       accessToken: tokenData.accessToken,
@@ -207,11 +289,35 @@ export async function GET(request: NextRequest) {
       });
     }
 
+    if (parsedConnectToken) {
+      await consumeMailboxConnectToken(parsedConnectToken);
+      const [orgRow] = await publicDb
+        .select({ name: organizations.name })
+        .from(organizations)
+        .where(eq(organizations.id, orgId))
+        .limit(1);
+      const resultUrl = new URL("/connect/mailbox/result", publicOrigin);
+      resultUrl.searchParams.set("status", "success");
+      resultUrl.searchParams.set("email", accountEmail);
+      if (targetMailboxName) resultUrl.searchParams.set("mailbox", targetMailboxName);
+      if (orgRow?.name) resultUrl.searchParams.set("org", orgRow.name);
+      return NextResponse.redirect(resultUrl);
+    }
+
     return NextResponse.redirect(
       new URL("/settings?tab=mailboxes&connected=success", publicOrigin)
     );
   } catch (err) {
     console.error("[zoho-callback] OAuth callback failed:", err);
+    if (parsedConnectToken) {
+      const errUrl = new URL("/connect/mailbox/result", publicOrigin);
+      errUrl.searchParams.set("status", "error");
+      errUrl.searchParams.set(
+        "message",
+        "An unexpected error occurred while connecting Zoho Mail. Please try generating a new link."
+      );
+      return NextResponse.redirect(errUrl);
+    }
     return NextResponse.redirect(
       new URL(
         "/settings?tab=mailboxes&error=zoho_oauth_exception",

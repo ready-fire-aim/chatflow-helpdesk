@@ -63,10 +63,23 @@ export async function POST(
     }
 
     const [connection] = await db
-      .select({ provider: mailboxConnections.provider })
+      .select({
+        provider: mailboxConnections.provider,
+        status: mailboxConnections.status,
+      })
       .from(mailboxConnections)
       .where(eq(mailboxConnections.mailboxId, mailboxId))
       .limit(1);
+
+    if (!connection || connection.status === "pending_setup") {
+      return NextResponse.json(
+        {
+          error:
+            "Complete mailbox authorization first before running email sync.",
+        },
+        { status: 400 }
+      );
+    }
 
     const provider = connection?.provider || "gmail_oauth";
 

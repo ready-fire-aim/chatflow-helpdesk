@@ -175,3 +175,66 @@ export async function sendPasswordResetEmail(params: {
     html,
   });
 }
+
+export async function sendMailboxConnectEmail(params: {
+  to: string;
+  mailboxName: string;
+  organizationName: string;
+  providerLabel: string;
+  connectUrl: string;
+  requestedByName?: string | null;
+  expiresInHours?: number;
+}): Promise<void> {
+  const appName = getEnvVar("NEXT_PUBLIC_APP_NAME", "HelpDesk");
+  const ttlHours = params.expiresInHours ?? 24;
+  const safeMailbox = escapeHtml(params.mailboxName);
+  const safeOrg = escapeHtml(params.organizationName);
+  const safeProvider = escapeHtml(params.providerLabel);
+  const safeUrl = escapeHtml(params.connectUrl);
+  const safeRequester = params.requestedByName?.trim()
+    ? escapeHtml(params.requestedByName.trim())
+    : "Your workspace administrator";
+
+  const subject = `Connect ${params.to} to ${params.organizationName} on ${appName}`;
+
+  const text = [
+    `${params.requestedByName?.trim() || "Your workspace administrator"} requested to connect ${params.mailboxName} (${params.to}) to ${params.organizationName} via ${params.providerLabel}.`,
+    "",
+    "Open this authorization link in the browser profile signed into this inbox:",
+    params.connectUrl,
+    "",
+    `This link expires in ${ttlHours} hours and can only be used once.`,
+  ].join("\n");
+
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 540px; margin: 0 auto; padding: 24px; color: #0f172a;">
+      <div style="border: 1px solid #e2e8f0; border-radius: 12px; padding: 28px; background: #ffffff;">
+        <h2 style="margin: 0 0 10px; font-size: 18px; color: #0f172a;">Authorize Mailbox Connection</h2>
+        <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.6; color: #334155;">
+          <strong>${safeRequester}</strong> wants to connect <strong>${safeMailbox}</strong> (${escapeHtml(params.to)}) to <strong>${safeOrg}</strong> via <strong>${safeProvider}</strong>.
+        </p>
+        <div style="margin: 22px 0;">
+          <a href="${safeUrl}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; font-weight: 600; font-size: 14px; padding: 11px 20px; border-radius: 8px;">
+            Authorize ${safeProvider}
+          </a>
+        </div>
+        <p style="margin: 0 0 10px; font-size: 12px; line-height: 1.5; color: #64748b;">
+          Open the link in whichever browser profile is signed into <strong>${escapeHtml(params.to)}</strong>. No HelpDesk login is required for that browser profile.
+        </p>
+        <p style="margin: 0 0 14px; font-size: 12px; word-break: break-all; color: #2563eb;">
+          <a href="${safeUrl}" style="color: #2563eb;">${safeUrl}</a>
+        </p>
+        <p style="margin: 0; font-size: 11px; color: #94a3b8; border-top: 1px solid #f1f5f9; padding-top: 12px;">
+          This single-use link expires in ${ttlHours} hours.
+        </p>
+      </div>
+    </div>
+  `;
+
+  await sendSystemEmail({
+    to: params.to,
+    subject,
+    text,
+    html,
+  });
+}

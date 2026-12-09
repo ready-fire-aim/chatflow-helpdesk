@@ -85,6 +85,7 @@ export function isMicrosoftOAuthConfigured(): boolean {
 export function getMicrosoftAuthorizeUrl(params: {
   redirectUri: string;
   state: string;
+  loginHint?: string;
 }): string {
   const { clientId, tenantId } = getMicrosoftOAuthConfig();
   const url = new URL(
@@ -97,6 +98,9 @@ export function getMicrosoftAuthorizeUrl(params: {
   url.searchParams.set("scope", MICROSOFT_MAIL_SCOPES);
   url.searchParams.set("state", params.state);
   url.searchParams.set("prompt", "select_account");
+  if (params.loginHint) {
+    url.searchParams.set("login_hint", params.loginHint);
+  }
   return url.toString();
 }
 

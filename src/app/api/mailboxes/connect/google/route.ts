@@ -8,6 +8,7 @@ import { getServerSession } from "@/lib/auth-session";
 import { emitDomainEvent } from "@/lib/events/outbox";
 import { recordAuditLog } from "@/lib/audit";
 import { resolvePublicOrigin } from "@/lib/public-origin";
+import { verifyMailboxConnectToken } from "@/lib/mailbox/connect-token";
 import { getEnvVar } from "@/cloudflare/env";
 
 function getOAuthStateSecret(): string {
@@ -19,12 +20,32 @@ function getOAuthStateSecret(): string {
 }
 
 export async function GET(request: NextRequest) {
-  const session = await getServerSession();
-  const orgId = session?.organizationId || "11111111-1111-4111-8111-111111111111";
-  const db = getTenantDb(orgId);
-  const mailboxId = request.nextUrl.searchParams.get("mailboxId") || "";
-  const simulateParam = request.nextUrl.searchParams.get("simulate") === "true";
   const publicOrigin = resolvePublicOrigin(request);
+  const rawConnectToken =
+    request.nextUrl.searchParams.get("connectToken")?.trim() || "";
+
+  let orgId = "11111111-1111-4111-8111-111111111111";
+  let mailboxId = request.nextUrl.searchParams.get("mailboxId") || "";
+  let loginHint = "";
+
+  if (rawConnectToken) {
+    const verified = await verifyMailboxConnectToken(rawConnectToken);
+    if (!verified.ok) {
+      return NextResponse.redirect(
+        new URL(`/connect/mailbox/${encodeURIComponent(rawConnectToken)}`, publicOrigin)
+      );
+    }
+    orgId = verified.orgId;
+    mailboxId = verified.mailboxId;
+    loginHint = verified.mailboxEmail;
+  } else {
+    const session = await getServerSession();
+    orgId = session?.organizationId || orgId;
+  }
+
+  const session = rawConnectToken ? null : await getServerSession();
+  const db = getTenantDb(orgId);
+  const simulateParam = request.nextUrl.searchParams.get("simulate") === "true";
   const clientId =
     getEnvVar("GOOGLE_MAILBOX_CLIENT_ID") ||
     getEnvVar("GOOGLE_CLIENT_ID") ||
@@ -128,6 +149,7 @@ export async function GET(request: NextRequest) {
       orgId,
       mailboxId,
       redirectUri,
+      connectToken: rawConnectToken || undefined,
       nonce: randomBytes(16).toString("hex"),
       ts: Date.now(),
     });
@@ -143,13 +165,24 @@ export async function GET(request: NextRequest) {
       "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.modify"
     );
     googleAuthUrl.searchParams.set("access_type", "offline");
-    googleAuthUrl.searchParams.set("prompt", "consent");
+    googleAuthUrl.searchParams.set("prompt", rawConnectToken ? "select_account consent" : "consent");
+    if (loginHint) {
+      googleAuthUrl.searchParams.set("login_hint", loginHint);
+    }
     googleAuthUrl.searchParams.set("state", stateParam);
 
     return NextResponse.redirect(googleAuthUrl.toString());
   }
 
-  // 3. Fallback when Google OAuth credentials are not configured yet: redirect to settings with ?google_oauth=setup_required
+  // 3. Fallback when Google OAuth credentials are not configured yet
+  if (rawConnectToken) {
+    return NextResponse.redirect(
+      new URL(
+        `/connect/mailbox/${encodeURIComponent(rawConnectToken)}?setup=required`,
+        publicOrigin
+      )
+    );
+  }
   const returnUrl = new URL("/settings", publicOrigin);
   returnUrl.searchParams.set("tab", "mailboxes");
   returnUrl.searchParams.set("google_oauth", "setup_required");

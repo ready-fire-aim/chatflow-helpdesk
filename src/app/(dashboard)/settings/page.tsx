@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   Building2,
   Check,
@@ -10,6 +11,7 @@ import {
   ExternalLink,
   KeyRound,
   Mail,
+  MoreVertical,
   Pencil,
   Plus,
   RefreshCw,
@@ -45,6 +47,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import dynamic from "next/dynamic";
 import { UserProfileTab } from "@/components/settings/user-profile-tab";
+import type { ExistingMailboxAuthTarget } from "@/components/mailboxes/connect-modal";
 import { TIMEZONES, getTimezoneLabel } from "@/lib/timezones";
 
 const ConnectMailboxModal = dynamic(
@@ -244,6 +247,8 @@ export default function SettingsPage() {
     }>
   >([]);
   const [showConnectMailboxModal, setShowConnectMailboxModal] = React.useState(false);
+  const [authorizeMailboxTarget, setAuthorizeMailboxTarget] =
+    React.useState<ExistingMailboxAuthTarget | null>(null);
   const [oauthSetupMailboxId, setOauthSetupMailboxId] = React.useState<string | null>(null);
   const [oauthSetupProvider, setOauthSetupProvider] = React.useState<
     "google" | "microsoft" | "zoho"
@@ -1182,6 +1187,28 @@ export default function SettingsPage() {
 
   // Real-time mailbox sync progress listener (updates Synced / Remaining progress bar via SSE)
   useRealtimeStream((event) => {
+    if (event.eventType === "mailbox.connected") {
+      const connectedId = String(event.data?.mailboxId || "");
+      const connectedEmail = String(
+        event.data?.email || event.data?.googleEmail || ""
+      );
+      window.dispatchEvent(
+        new CustomEvent("mailbox:oauth-connected", {
+          detail: { mailboxId: connectedId, email: connectedEmail },
+        })
+      );
+      setMailboxBanner({
+        type: "success",
+        message: connectedEmail
+          ? `Mailbox ${connectedEmail} has been authorized and connected.`
+          : "Mailbox connected successfully.",
+      });
+      loadMailboxes();
+      loadAuditLogs();
+      window.dispatchEvent(new CustomEvent("inbox:refresh-counts"));
+      return;
+    }
+
     if (event.eventType === "mailbox.sync_progress") {
       const targetMailboxId = String(event.data?.mailboxId || "");
       const progress =
@@ -2008,7 +2035,12 @@ export default function SettingsPage() {
                     Connect Gmail, Microsoft 365/Outlook, Zoho Mail, or IMAP/SMTP (Yahoo, Fastmail, Titan, custom). Each mailbox keeps an isolated encrypted connection and sync cursor.
                   </p>
                 </div>
-                <Button onClick={() => setShowConnectMailboxModal(true)}>
+                <Button
+                  onClick={() => {
+                    setAuthorizeMailboxTarget(null);
+                    setShowConnectMailboxModal(true);
+                  }}
+                >
                   <Plus className="h-3.5 w-3.5" />
                   Connect Mailbox
                 </Button>
@@ -2108,7 +2140,13 @@ export default function SettingsPage() {
                         Connect your first mailbox (Gmail is ready now) to start receiving and answering customer emails.
                       </p>
                     </div>
-                    <Button onClick={() => setShowConnectMailboxModal(true)} size="sm">
+                    <Button
+                      onClick={() => {
+                        setAuthorizeMailboxTarget(null);
+                        setShowConnectMailboxModal(true);
+                      }}
+                      size="sm"
+                    >
                       <Plus className="h-3.5 w-3.5" />
                       Connect Mailbox
                     </Button>
@@ -2170,20 +2208,31 @@ export default function SettingsPage() {
                                 >
                                   {mb.status === "connected"
                                     ? "Connected"
-                                    : "Sync Issue"}
+                                    : mb.status === "pending_setup"
+                                      ? "Pending Authorization"
+                                      : "Sync Issue"}
                                 </Badge>
-                                <Badge
-                                  variant={
-                                    (mb.watchExpiresInDays ?? 7) <= 1
-                                      ? "warning"
-                                      : "secondary"
-                                  }
-                                >
-                                  Watch: {mb.watchExpiresInDays ?? 7}d
-                                </Badge>
-                                <span className="text-[11px] text-slate-400">
-                                  Last sync: {mb.lastSyncAt}
-                                </span>
+                                {mb.status === "connected" && (
+                                  <>
+                                    <Badge
+                                      variant={
+                                        (mb.watchExpiresInDays ?? 7) <= 1
+                                          ? "warning"
+                                          : "secondary"
+                                      }
+                                    >
+                                      Watch: {mb.watchExpiresInDays ?? 7}d
+                                    </Badge>
+                                    <span className="text-[11px] text-slate-400">
+                                      Last sync: {mb.lastSyncAt}
+                                    </span>
+                                  </>
+                                )}
+                                {mb.status === "pending_setup" && (
+                                  <span className="text-[11px] text-amber-700 font-medium">
+                                    Awaiting authorization link approval
+                                  </span>
+                                )}
                               </div>
                               {isBackgroundActive && progress && (
                                 <div className="mt-2 rounded-md border border-blue-100 bg-blue-50/70 px-2.5 py-2">
@@ -2260,112 +2309,146 @@ export default function SettingsPage() {
                             </td>
                             <td className="px-4 py-3.5 text-right">
                               <div className="flex flex-col items-end gap-1.5">
-                                <div className="flex flex-wrap items-center justify-end gap-1.5">
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={isRowBusy}
-                                    onClick={() => handleSyncMailbox(mb.id, "incremental")}
-                                    title="Sync recent messages from this mailbox"
-                                  >
-                                    <RefreshCw
-                                      className={cn(
-                                        "h-3 w-3",
-                                        isRowBusy &&
-                                        "animate-spin text-blue-600"
-                                      )}
-                                    />
-                                    <span>
-                                      {isRowBusy
-                                        ? "Syncing..."
-                                        : "Sync Now"}
-                                    </span>
-                                  </Button>
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={isRowBusy}
-                                    onClick={() => handleSyncMailbox(mb.id, "full")}
-                                    title="Download all historical emails including Spam & Trash and reconcile deletions"
-                                    className="text-emerald-700 bg-emerald-50/50 hover:bg-emerald-100/50 border-emerald-200"
-                                  >
-                                    <RefreshCw
-                                      className={cn(
-                                        "h-3 w-3 text-emerald-600",
-                                        isRowBusy && "animate-spin"
-                                      )}
-                                    />
-                                    <span>
-                                      {isBackgroundActive && progress
-                                        ? `Full Sync (${progress.percentage}%)`
-                                        : "Full Sync (All + Spam)"}
-                                    </span>
-                                  </Button>
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={isRowBusy}
-                                    onClick={() => handleSimulateInbound(mb.id)}
-                                    title="Simulate inbound customer ticket with PDF attachment"
-                                    className="text-blue-700 bg-blue-50/50 hover:bg-blue-100/50 border-blue-200"
-                                  >
-                                    <Mail className="h-3 w-3 text-blue-600" />
-                                    <span>Simulate Email</span>
-                                  </Button>
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() =>
-                                      setSelectedMailboxIdForDetail(mb.id)
-                                    }
-                                  >
-                                    <Pencil className="h-3 w-3" />
-                                    Configure
-                                  </Button>
-                                  {mb.provider === "imap_smtp" ? (
+                                <DropdownMenu.Root>
+                                  <DropdownMenu.Trigger asChild>
                                     <Button
-                                      variant="ghost"
+                                      variant="outline"
                                       size="sm"
-                                      onClick={() =>
-                                        setShowConnectMailboxModal(true)
-                                      }
+                                      aria-label={`Actions for ${mb.email}`}
+                                      className="h-8 w-8 p-0 text-slate-600"
                                     >
-                                      <KeyRound className="h-3 w-3" />
-                                      Update Credentials
+                                      <MoreVertical className="h-4 w-4" />
                                     </Button>
-                                  ) : (
-                                    <Button variant="ghost" size="sm" asChild>
-                                      <Link
-                                        href={
-                                          mb.provider === "outlook_oauth"
-                                            ? `/api/mailboxes/connect/microsoft?mailboxId=${mb.id}`
-                                            : mb.provider === "zoho_oauth"
-                                              ? `/api/mailboxes/connect/zoho?mailboxId=${mb.id}`
-                                              : `/api/mailboxes/connect/google?mailboxId=${mb.id}`
+                                  </DropdownMenu.Trigger>
+                                  <DropdownMenu.Portal>
+                                    <DropdownMenu.Content
+                                      align="end"
+                                      sideOffset={6}
+                                      className="z-50 min-w-[210px] rounded-xl border border-slate-200 bg-white p-1.5 text-slate-800 shadow-xl animate-in fade-in-0 zoom-in-95"
+                                    >
+                                      {mb.status === "pending_setup" ? (
+                                        <DropdownMenu.Item
+                                          onSelect={() => {
+                                            setAuthorizeMailboxTarget({
+                                              id: mb.id,
+                                              name: mb.name,
+                                              email: mb.email,
+                                              provider:
+                                                mb.provider || "gmail_oauth",
+                                            });
+                                            setShowConnectMailboxModal(true);
+                                          }}
+                                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium outline-none transition-colors cursor-pointer focus:bg-slate-100 data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
+                                        >
+                                          <KeyRound className="h-3.5 w-3.5 text-blue-600" />
+                                          <span>Authorize Inbox</span>
+                                        </DropdownMenu.Item>
+                                      ) : (
+                                        <>
+                                          <DropdownMenu.Item
+                                            disabled={isRowBusy}
+                                            onSelect={() =>
+                                              handleSyncMailbox(
+                                                mb.id,
+                                                "incremental"
+                                              )
+                                            }
+                                            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium outline-none transition-colors cursor-pointer focus:bg-slate-100 data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
+                                          >
+                                            <RefreshCw
+                                              className={cn(
+                                                "h-3.5 w-3.5 text-slate-500",
+                                                isRowBusy &&
+                                                  "animate-spin text-blue-600"
+                                              )}
+                                            />
+                                            <span>
+                                              {isRowBusy
+                                                ? "Syncing..."
+                                                : "Sync Now"}
+                                            </span>
+                                          </DropdownMenu.Item>
+                                          <DropdownMenu.Item
+                                            disabled={isRowBusy}
+                                            onSelect={() =>
+                                              handleSyncMailbox(mb.id, "full")
+                                            }
+                                            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-emerald-700 outline-none transition-colors cursor-pointer focus:bg-emerald-50 data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
+                                          >
+                                            <RefreshCw
+                                              className={cn(
+                                                "h-3.5 w-3.5 text-emerald-600",
+                                                isRowBusy && "animate-spin"
+                                              )}
+                                            />
+                                            <span>
+                                              {isBackgroundActive && progress
+                                                ? `Full Sync (${progress.percentage}%)`
+                                                : "Full Sync (All + Spam)"}
+                                            </span>
+                                          </DropdownMenu.Item>
+                                          <DropdownMenu.Item
+                                            disabled={isRowBusy}
+                                            onSelect={() =>
+                                              handleSimulateInbound(mb.id)
+                                            }
+                                            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-blue-700 outline-none transition-colors cursor-pointer focus:bg-blue-50 data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
+                                          >
+                                            <Mail className="h-3.5 w-3.5 text-blue-600" />
+                                            <span>Simulate Email</span>
+                                          </DropdownMenu.Item>
+                                        </>
+                                      )}
+
+                                      <DropdownMenu.Separator className="my-1 h-px bg-slate-100" />
+
+                                      <DropdownMenu.Item
+                                        onSelect={() =>
+                                          setSelectedMailboxIdForDetail(mb.id)
                                         }
+                                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium outline-none transition-colors cursor-pointer focus:bg-slate-100"
                                       >
-                                        <KeyRound className="h-3 w-3" />
-                                        Reauthorize
-                                      </Link>
-                                    </Button>
-                                  )}
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() =>
-                                      handleDisconnectMailboxRow(
-                                        mb.id,
-                                        mb.name,
-                                        mb.email
-                                      )
-                                    }
-                                    className="text-red-600 hover:bg-red-50 hover:text-red-700"
-                                    title="Disconnect Mailbox"
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                    Disconnect
-                                  </Button>
-                                </div>
+                                        <Pencil className="h-3.5 w-3.5 text-slate-500" />
+                                        <span>Configure</span>
+                                      </DropdownMenu.Item>
+
+                                      {mb.status !== "pending_setup" && (
+                                        <DropdownMenu.Item
+                                          onSelect={() => {
+                                            setAuthorizeMailboxTarget({
+                                              id: mb.id,
+                                              name: mb.name,
+                                              email: mb.email,
+                                              provider:
+                                                mb.provider || "gmail_oauth",
+                                            });
+                                            setShowConnectMailboxModal(true);
+                                          }}
+                                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium outline-none transition-colors cursor-pointer focus:bg-slate-100"
+                                        >
+                                          <KeyRound className="h-3.5 w-3.5 text-slate-500" />
+                                          <span>Reauthorize / Copy Link</span>
+                                        </DropdownMenu.Item>
+                                      )}
+
+                                      <DropdownMenu.Separator className="my-1 h-px bg-slate-100" />
+
+                                      <DropdownMenu.Item
+                                        onSelect={() =>
+                                          handleDisconnectMailboxRow(
+                                            mb.id,
+                                            mb.name,
+                                            mb.email
+                                          )
+                                        }
+                                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-red-600 outline-none transition-colors cursor-pointer focus:bg-red-50 focus:text-red-700"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                        <span>Disconnect</span>
+                                      </DropdownMenu.Item>
+                                    </DropdownMenu.Content>
+                                  </DropdownMenu.Portal>
+                                </DropdownMenu.Root>
                                 {syncFeedback[mb.id] && (
                                   <span className="text-[11px] font-medium text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
                                     {syncFeedback[mb.id]}
@@ -4616,7 +4699,11 @@ export default function SettingsPage() {
       {/* Connect Mailbox Modal */}
       <ConnectMailboxModal
         isOpen={showConnectMailboxModal}
-        onClose={() => setShowConnectMailboxModal(false)}
+        authorizeTarget={authorizeMailboxTarget}
+        onClose={() => {
+          setShowConnectMailboxModal(false);
+          setAuthorizeMailboxTarget(null);
+        }}
         onCreated={() => {
           loadMailboxes();
           loadAuditLogs();

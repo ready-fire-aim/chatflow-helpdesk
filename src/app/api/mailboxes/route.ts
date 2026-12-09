@@ -163,7 +163,7 @@ export async function GET(request: NextRequest) {
         status:
           mb.syncStatus === "error"
             ? "sync_issue"
-            : mb.connectionStatus || "connected",
+            : mb.connectionStatus || "pending_setup",
         syncStatus: mb.syncStatus || "idle",
         syncProgress: mb.syncProgress || null,
         provider: mb.provider || "gmail_oauth",
@@ -317,7 +317,7 @@ export async function POST(request: NextRequest) {
           mailboxId: reactivated.id,
           googleEmail: email,
           provider,
-          status: "connected",
+          status: "pending_setup",
           connectedByUserId: userId,
         })
         .onConflictDoUpdate({
@@ -325,7 +325,7 @@ export async function POST(request: NextRequest) {
           set: {
             googleEmail: email,
             provider,
-            status: "connected",
+            status: "pending_setup",
             connectedByUserId: userId,
             updatedAt: new Date(),
           },
@@ -359,7 +359,7 @@ export async function POST(request: NextRequest) {
 
       await emitDomainEvent(db, {
         organizationId: orgId,
-        eventType: "mailbox.connected",
+        eventType: "mailbox.created",
         mailboxId: reactivated.id,
         payload: {
           mailboxId: reactivated.id,
@@ -375,7 +375,7 @@ export async function POST(request: NextRequest) {
           name: reactivated.name,
           email: reactivated.email,
           purpose: reactivated.purpose,
-          status: "connected",
+          status: "pending_setup",
           unassignedCount: 0,
         },
       });
@@ -396,7 +396,7 @@ export async function POST(request: NextRequest) {
       })
       .returning();
 
-    // Create default connected state (provider selected in connect modal)
+    // Start in pending_setup until OAuth callback completes
     await db
       .insert(mailboxConnections)
       .values({
@@ -404,7 +404,7 @@ export async function POST(request: NextRequest) {
         mailboxId: newMailbox.id,
         googleEmail: email,
         provider,
-        status: "connected",
+        status: "pending_setup",
         connectedByUserId: userId,
       })
       .onConflictDoNothing();
@@ -454,7 +454,7 @@ export async function POST(request: NextRequest) {
         name: newMailbox.name,
         email: newMailbox.email,
         purpose: newMailbox.purpose,
-        status: "connected",
+        status: "pending_setup",
         unassignedCount: 0,
       },
     });

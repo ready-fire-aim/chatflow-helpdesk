@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac } from "crypto";
 import { eq } from "drizzle-orm";
-import { getTenantDb } from "@/db";
-import { gmailWatchStates, mailboxConnections, mailboxes } from "@/db/schema";
+import { db as publicDb, getTenantDb } from "@/db";
+import { gmailWatchStates, mailboxConnections, mailboxes, organizations } from "@/db/schema";
 import { encryptOAuthTokens } from "@/lib/crypto/tokens";
 import { recordAuditLog } from "@/lib/audit";
 import { emitDomainEvent } from "@/lib/events/outbox";
 import { watchMailbox } from "@/lib/gmail/client";
+import {
+  consumeMailboxConnectToken,
+  doesAuthorizedEmailMatchMailbox,
+} from "@/lib/mailbox/connect-token";
 import { enqueueTenantJob } from "@/workers/boss";
 import { startBackgroundGmailSync } from "@/workers/gmail-sync";
 import { QUEUE_NAMES } from "@/workers/queues";
@@ -21,14 +25,38 @@ function getOAuthStateSecret(): string {
   );
 }
 
+function tryPeekConnectToken(stateParam: string | null): string {
+  if (!stateParam) return "";
+  try {
+    const wrapper = JSON.parse(
+      Buffer.from(stateParam, "base64url").toString("utf8")
+    );
+    const data = JSON.parse(wrapper?.data || "{}");
+    return typeof data?.connectToken === "string" ? data.connectToken : "";
+  } catch {
+    return "";
+  }
+}
+
 export async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get("code");
   const error = searchParams.get("error");
   const stateParam = searchParams.get("state");
   const publicOrigin = resolvePublicOrigin(request);
+  const peekedConnectToken = tryPeekConnectToken(stateParam);
 
   if (error || !code || !stateParam) {
+    if (peekedConnectToken) {
+      return NextResponse.redirect(
+        new URL(
+          `/connect/mailbox/${encodeURIComponent(peekedConnectToken)}?error=${encodeURIComponent(
+            error || "oauth_cancelled"
+          )}`,
+          publicOrigin
+        )
+      );
+    }
     return NextResponse.redirect(
       new URL(
         `/settings?tab=mailboxes&error=${encodeURIComponent(
@@ -38,6 +66,8 @@ export async function GET(request: NextRequest) {
       )
     );
   }
+
+  let parsedConnectToken = peekedConnectToken;
 
   try {
     // 1. Verify HMAC state parameter
@@ -50,12 +80,24 @@ export async function GET(request: NextRequest) {
 
     if (parsedStateWrapper.sig !== expectedSig) {
       return NextResponse.redirect(
-        new URL("/settings?tab=mailboxes&error=invalid_oauth_state", publicOrigin)
+        new URL(
+          parsedConnectToken
+            ? `/connect/mailbox/result?status=error&message=Invalid+or+expired+OAuth+state`
+            : "/settings?tab=mailboxes&error=invalid_oauth_state",
+          publicOrigin
+        )
       );
     }
 
     const stateObj = JSON.parse(parsedStateWrapper.data);
-    const { orgId, mailboxId, redirectUri: stateRedirectUri } = stateObj;
+    const {
+      orgId,
+      mailboxId,
+      redirectUri: stateRedirectUri,
+      connectToken,
+    } = stateObj;
+    parsedConnectToken =
+      typeof connectToken === "string" ? connectToken : parsedConnectToken;
     const db = getTenantDb(orgId);
 
     // 2. Exchange authorization code with Google OAuth 2.0
@@ -91,7 +133,11 @@ export async function GET(request: NextRequest) {
       console.error("[google-callback] Token exchange failed:", errText);
       return NextResponse.redirect(
         new URL(
-          "/settings?tab=mailboxes&error=google_token_exchange_failed",
+          parsedConnectToken
+            ? `/connect/mailbox/result?status=error&message=${encodeURIComponent(
+                "Google authorization could not be completed. Please try generating a fresh authorization link."
+              )}`
+            : "/settings?tab=mailboxes&error=google_token_exchange_failed",
           publicOrigin
         )
       );
@@ -107,7 +153,55 @@ export async function GET(request: NextRequest) {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     const userInfo = userInfoRes.ok ? await userInfoRes.json() : {};
-    const googleEmail = userInfo.email || "unknown@gmail.com";
+    const googleEmail = String(userInfo.email || "unknown@gmail.com")
+      .trim()
+      .toLowerCase();
+
+    let targetMailboxName = "";
+    if (mailboxId) {
+      const [mbRow] = await db
+        .select({
+          id: mailboxes.id,
+          name: mailboxes.name,
+          email: mailboxes.email,
+          aliases: mailboxes.aliases,
+        })
+        .from(mailboxes)
+        .where(eq(mailboxes.id, mailboxId))
+        .limit(1);
+
+      if (!mbRow) {
+        return NextResponse.redirect(
+          new URL(
+            parsedConnectToken
+              ? "/connect/mailbox/result?status=error&message=Target+mailbox+no+longer+exists"
+              : "/settings?tab=mailboxes&error=mailbox_not_found",
+            publicOrigin
+          )
+        );
+      }
+
+      targetMailboxName = mbRow.name;
+      if (
+        parsedConnectToken &&
+        !doesAuthorizedEmailMatchMailbox({
+          authorizedEmail: googleEmail,
+          mailboxEmail: mbRow.email,
+          aliases: mbRow.aliases,
+        })
+      ) {
+        return NextResponse.redirect(
+          new URL(
+            `/connect/mailbox/${encodeURIComponent(
+              parsedConnectToken
+            )}?error=email_mismatch&actual=${encodeURIComponent(
+              googleEmail
+            )}&expected=${encodeURIComponent(mbRow.email)}`,
+            publicOrigin
+          )
+        );
+      }
+    }
 
     // 4. Encrypt tokens using AES-256-GCM
     const encrypted = encryptOAuthTokens({
@@ -254,11 +348,35 @@ export async function GET(request: NextRequest) {
       },
     });
 
+    if (parsedConnectToken) {
+      await consumeMailboxConnectToken(parsedConnectToken);
+      const [orgRow] = await publicDb
+        .select({ name: organizations.name })
+        .from(organizations)
+        .where(eq(organizations.id, orgId))
+        .limit(1);
+      const resultUrl = new URL("/connect/mailbox/result", publicOrigin);
+      resultUrl.searchParams.set("status", "success");
+      resultUrl.searchParams.set("email", googleEmail);
+      if (targetMailboxName) resultUrl.searchParams.set("mailbox", targetMailboxName);
+      if (orgRow?.name) resultUrl.searchParams.set("org", orgRow.name);
+      return NextResponse.redirect(resultUrl);
+    }
+
     return NextResponse.redirect(
       new URL("/settings?tab=mailboxes&connected=success", publicOrigin)
     );
   } catch (err) {
     console.error("[google-callback] OAuth callback exception:", err);
+    if (parsedConnectToken) {
+      const errUrl = new URL("/connect/mailbox/result", publicOrigin);
+      errUrl.searchParams.set("status", "error");
+      errUrl.searchParams.set(
+        "message",
+        "An unexpected error occurred while connecting Gmail. Please try generating a new link."
+      );
+      return NextResponse.redirect(errUrl);
+    }
     return NextResponse.redirect(
       new URL(
         "/settings?tab=mailboxes&error=oauth_processing_exception",

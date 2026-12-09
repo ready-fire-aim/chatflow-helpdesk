@@ -13,6 +13,7 @@ import {
   isZohoOAuthConfigured,
 } from "@/lib/zoho/client";
 import { resolvePublicOrigin } from "@/lib/public-origin";
+import { verifyMailboxConnectToken } from "@/lib/mailbox/connect-token";
 
 const SECRET =
   process.env.ENCRYPTION_MASTER_KEY ||
@@ -20,13 +21,33 @@ const SECRET =
   "dev-secret-key-storage-32-chars-min";
 
 export async function GET(request: NextRequest) {
-  const session = await getServerSession();
-  const orgId =
-    session?.organizationId || "11111111-1111-4111-8111-111111111111";
-  const db = getTenantDb(orgId);
-  const mailboxId = request.nextUrl.searchParams.get("mailboxId") || "";
-  const simulateParam = request.nextUrl.searchParams.get("simulate") === "true";
   const publicOrigin = resolvePublicOrigin(request);
+  const rawConnectToken =
+    request.nextUrl.searchParams.get("connectToken")?.trim() || "";
+
+  let orgId = "11111111-1111-4111-8111-111111111111";
+  let mailboxId = request.nextUrl.searchParams.get("mailboxId") || "";
+
+  if (rawConnectToken) {
+    const verified = await verifyMailboxConnectToken(rawConnectToken);
+    if (!verified.ok) {
+      return NextResponse.redirect(
+        new URL(
+          `/connect/mailbox/${encodeURIComponent(rawConnectToken)}`,
+          publicOrigin
+        )
+      );
+    }
+    orgId = verified.orgId;
+    mailboxId = verified.mailboxId;
+  } else {
+    const session = await getServerSession();
+    orgId = session?.organizationId || orgId;
+  }
+
+  const session = rawConnectToken ? null : await getServerSession();
+  const db = getTenantDb(orgId);
+  const simulateParam = request.nextUrl.searchParams.get("simulate") === "true";
   const accountsBase =
     process.env.ZOHO_ACCOUNTS_BASE_URL || "https://accounts.zoho.com";
 
@@ -128,6 +149,7 @@ export async function GET(request: NextRequest) {
       mailboxId,
       redirectUri,
       accountsBase,
+      connectToken: rawConnectToken || undefined,
       nonce: randomBytes(16).toString("hex"),
       ts: Date.now(),
     });
@@ -144,6 +166,15 @@ export async function GET(request: NextRequest) {
         state: stateParam,
         accountsBase,
       })
+    );
+  }
+
+  if (rawConnectToken) {
+    return NextResponse.redirect(
+      new URL(
+        `/connect/mailbox/${encodeURIComponent(rawConnectToken)}?setup=required`,
+        publicOrigin
+      )
     );
   }
 

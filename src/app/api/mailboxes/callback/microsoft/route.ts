@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac } from "crypto";
 import { eq } from "drizzle-orm";
-import { getTenantDb } from "@/db";
-import { gmailWatchStates, mailboxConnections, mailboxes } from "@/db/schema";
+import { db as publicDb, getTenantDb } from "@/db";
+import { gmailWatchStates, mailboxConnections, mailboxes, organizations } from "@/db/schema";
 import { encryptOAuthTokens } from "@/lib/crypto/tokens";
 import { recordAuditLog } from "@/lib/audit";
 import { emitDomainEvent } from "@/lib/events/outbox";
@@ -11,6 +11,10 @@ import {
   exchangeMicrosoftAuthCode,
   fetchMicrosoftProfile,
 } from "@/lib/outlook/client";
+import {
+  consumeMailboxConnectToken,
+  doesAuthorizedEmailMatchMailbox,
+} from "@/lib/mailbox/connect-token";
 import { enqueueTenantJob } from "@/workers/boss";
 import { startBackgroundOutlookSync } from "@/workers/outlook-sync";
 import { QUEUE_NAMES } from "@/workers/queues";
@@ -21,14 +25,38 @@ const SECRET =
   process.env.AUTH_SECRET ||
   "dev-secret-key-storage-32-chars-min";
 
+function tryPeekConnectToken(stateParam: string | null): string {
+  if (!stateParam) return "";
+  try {
+    const wrapper = JSON.parse(
+      Buffer.from(stateParam, "base64url").toString("utf8")
+    );
+    const data = JSON.parse(wrapper?.data || "{}");
+    return typeof data?.connectToken === "string" ? data.connectToken : "";
+  } catch {
+    return "";
+  }
+}
+
 export async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get("code");
   const error = searchParams.get("error");
   const stateParam = searchParams.get("state");
   const publicOrigin = resolvePublicOrigin(request);
+  const peekedConnectToken = tryPeekConnectToken(stateParam);
 
   if (error || !code || !stateParam) {
+    if (peekedConnectToken) {
+      return NextResponse.redirect(
+        new URL(
+          `/connect/mailbox/${encodeURIComponent(peekedConnectToken)}?error=${encodeURIComponent(
+            error || "oauth_cancelled"
+          )}`,
+          publicOrigin
+        )
+      );
+    }
     return NextResponse.redirect(
       new URL(
         `/settings?tab=mailboxes&error=${encodeURIComponent(
@@ -38,6 +66,8 @@ export async function GET(request: NextRequest) {
       )
     );
   }
+
+  let parsedConnectToken = peekedConnectToken;
 
   try {
     const parsedStateWrapper = JSON.parse(
@@ -50,14 +80,23 @@ export async function GET(request: NextRequest) {
     if (parsedStateWrapper.sig !== expectedSig) {
       return NextResponse.redirect(
         new URL(
-          "/settings?tab=mailboxes&error=invalid_oauth_state",
+          parsedConnectToken
+            ? "/connect/mailbox/result?status=error&message=Invalid+or+expired+OAuth+state"
+            : "/settings?tab=mailboxes&error=invalid_oauth_state",
           publicOrigin
         )
       );
     }
 
     const stateObj = JSON.parse(parsedStateWrapper.data);
-    const { orgId, mailboxId, redirectUri: stateRedirectUri } = stateObj;
+    const {
+      orgId,
+      mailboxId,
+      redirectUri: stateRedirectUri,
+      connectToken,
+    } = stateObj;
+    parsedConnectToken =
+      typeof connectToken === "string" ? connectToken : parsedConnectToken;
     const db = getTenantDb(orgId);
 
     const configuredRedirectUri = process.env.MICROSOFT_MAILBOX_REDIRECT_URI;
@@ -96,18 +135,57 @@ export async function GET(request: NextRequest) {
             "Mail.Send",
           ];
 
+    let targetMailboxName = "";
+    let connectedDisplayEmail = accountEmail;
     if (mailboxId) {
       const [existingMailbox] = await db
-        .select({ email: mailboxes.email })
+        .select({
+          name: mailboxes.name,
+          email: mailboxes.email,
+          aliases: mailboxes.aliases,
+        })
         .from(mailboxes)
         .where(eq(mailboxes.id, mailboxId))
         .limit(1);
+
+      if (!existingMailbox) {
+        return NextResponse.redirect(
+          new URL(
+            parsedConnectToken
+              ? "/connect/mailbox/result?status=error&message=Target+mailbox+no+longer+exists"
+              : "/settings?tab=mailboxes&error=mailbox_not_found",
+            publicOrigin
+          )
+        );
+      }
+
+      targetMailboxName = existingMailbox.name;
+      if (
+        parsedConnectToken &&
+        !doesAuthorizedEmailMatchMailbox({
+          authorizedEmail: accountEmail,
+          mailboxEmail: existingMailbox.email,
+          aliases: existingMailbox.aliases,
+        })
+      ) {
+        return NextResponse.redirect(
+          new URL(
+            `/connect/mailbox/${encodeURIComponent(
+              parsedConnectToken
+            )}?error=email_mismatch&actual=${encodeURIComponent(
+              accountEmail
+            )}&expected=${encodeURIComponent(existingMailbox.email)}`,
+            publicOrigin
+          )
+        );
+      }
 
       // Preserve configured shared mailbox email (e.g. support@company.com) if already set;
       // otherwise default to the signed-in Microsoft user's primary mail.
       const targetMailboxEmail = (
         existingMailbox?.email?.trim() || accountEmail
       ).toLowerCase();
+      connectedDisplayEmail = targetMailboxEmail;
 
       await db
         .insert(mailboxConnections)
@@ -234,11 +312,35 @@ export async function GET(request: NextRequest) {
       });
     }
 
+    if (parsedConnectToken) {
+      await consumeMailboxConnectToken(parsedConnectToken);
+      const [orgRow] = await publicDb
+        .select({ name: organizations.name })
+        .from(organizations)
+        .where(eq(organizations.id, orgId))
+        .limit(1);
+      const resultUrl = new URL("/connect/mailbox/result", publicOrigin);
+      resultUrl.searchParams.set("status", "success");
+      resultUrl.searchParams.set("email", connectedDisplayEmail);
+      if (targetMailboxName) resultUrl.searchParams.set("mailbox", targetMailboxName);
+      if (orgRow?.name) resultUrl.searchParams.set("org", orgRow.name);
+      return NextResponse.redirect(resultUrl);
+    }
+
     return NextResponse.redirect(
       new URL("/settings?tab=mailboxes&connected=success", publicOrigin)
     );
   } catch (err) {
     console.error("[microsoft-callback] OAuth callback failed:", err);
+    if (parsedConnectToken) {
+      const errUrl = new URL("/connect/mailbox/result", publicOrigin);
+      errUrl.searchParams.set("status", "error");
+      errUrl.searchParams.set(
+        "message",
+        "An unexpected error occurred while connecting Microsoft 365 / Outlook. Please try generating a new link."
+      );
+      return NextResponse.redirect(errUrl);
+    }
     return NextResponse.redirect(
       new URL(
         "/settings?tab=mailboxes&error=microsoft_oauth_exception",
