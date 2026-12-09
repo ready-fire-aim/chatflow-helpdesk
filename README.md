@@ -16,7 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="./docs/images/conversation.png" alt="Chatflow Helpdesk conversation view: customer thread, internal note and customer sidebar" width="900">
+  <img src="./docs/images/conversation.png" alt="Chatflow Helpdesk conversation view: customer thread, agent reply, SLA status and customer sidebar" width="900">
 </p>
 
 ---
@@ -54,20 +54,32 @@ Help Scout prices from [helpscout.com/pricing](https://www.helpscout.com/pricing
 
 <table>
   <tr>
-    <td width="50%"><img src="./docs/images/reply-composer.png" alt="Reply composer"><br><sub><b>Reply composer:</b> rich text, saved replies, Docs/KB links and send options.</sub></td>
-    <td width="50%"><img src="./docs/images/internal-note.png" alt="Private internal note with an @mention"><br><sub><b>Private internal notes:</b> @mention a teammate inside the ticket. Customers never see it.</sub></td>
+    <td width="50%"><img src="./docs/images/inbox.png" alt="Shared inbox"><br><sub><b>Shared inbox:</b> folders, mailboxes, tags, priorities and live SLA timers.</sub></td>
+    <td width="50%"><img src="./docs/images/reports-overview.png" alt="Reports overview"><br><sub><b>Reports:</b> volume, first response, resolution time, SLA compliance and CSAT.</sub></td>
   </tr>
   <tr>
+    <td width="50%"><img src="./docs/images/reports-agents.png" alt="Agent performance report"><br><sub><b>Agent scorecards:</b> workload, response speed, CSAT and SLA per agent.</sub></td>
+    <td width="50%"><img src="./docs/images/reports-csat.png" alt="Customer satisfaction report"><br><sub><b>Customer satisfaction:</b> rating breakdown and customer comments.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./docs/images/workflows.png" alt="Workflow automation"><br><sub><b>Workflows:</b> unlimited rules with AND/OR conditions and a built-in simulator.</sub></td>
+    <td width="50%"><img src="./docs/images/sla-policies.png" alt="SLA policies"><br><sub><b>SLA policies:</b> business-hours-aware targets with at-risk and breach escalations.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./docs/images/knowledge-base.png" alt="Knowledge base admin"><br><sub><b>Knowledge base:</b> collections, article stats, helpful votes and search gaps.</sub></td>
+    <td width="50%"><img src="./docs/images/help-center.png" alt="Public help center"><br><sub><b>Public help center:</b> a branded, searchable docs site for your customers.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./docs/images/customers.png" alt="Customer directory"><br><sub><b>Customers and companies:</b> profiles, multiple email identities and ticket history.</sub></td>
     <td width="50%"><img src="./docs/images/helpscout-import.png" alt="Help Scout import in progress"><br><sub><b>Help Scout importer:</b> runs in the background on the server, with live progress.</sub></td>
-    <td width="50%"><img src="./docs/images/connect-mailbox.png" alt="Connect a mailbox dialog"><br><sub><b>Connect a mailbox:</b> Gmail/Google Workspace, Microsoft 365/Outlook or Zoho Mail.</sub></td>
   </tr>
   <tr>
+    <td width="50%"><img src="./docs/images/connect-mailbox.png" alt="Connect a mailbox dialog"><br><sub><b>Connect a mailbox:</b> Gmail/Google Workspace, Microsoft 365/Outlook or Zoho Mail.</sub></td>
     <td width="50%"><img src="./docs/images/team-invite.png" alt="Invite a team member"><br><sub><b>Team and roles:</b> invite agents, pick a role and choose exactly which mailboxes they can see.</sub></td>
-    <td width="50%"></td>
   </tr>
 </table>
 
-<sub>Names and email addresses in the screenshots are blurred.</sub>
+<sub>Screenshots use a demo workspace with made-up customers. The importer, mailbox and team screenshots come from our own instance, with personal details blurred.</sub>
 
 ---
 
