@@ -29,8 +29,23 @@ import {
 } from "@/lib/bootstrap-defaults";
 import { hasPermission } from "@/lib/permissions";
 import { resolvePublicOrigin } from "@/lib/public-origin";
+import {
+  canSendSystemEmail,
+  getSystemEmailFromAddress,
+  isSystemSmtpConfigured,
+  sendSystemEmail,
+} from "@/lib/system-mailer";
 
 const DEFAULT_ORG_ID = "11111111-1111-4111-8111-111111111111";
+
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 async function sendInvitationEmail(params: {
   orgId: string;
@@ -40,6 +55,39 @@ async function sendInvitationEmail(params: {
   fullInviteUrl: string;
   inviterName?: string;
 }): Promise<{ emailSent: boolean; sentFrom?: string; emailError?: string }> {
+  const subject = `You're invited to join ${params.orgName} on HelpDesk`;
+  const inviterLine = params.inviterName
+    ? `${escapeHtml(params.inviterName)} has invited you`
+    : "You have been invited";
+  const safeOrgName = escapeHtml(params.orgName);
+  const safeRoleName = escapeHtml(params.roleName);
+  const safeUrl = escapeHtml(params.fullInviteUrl);
+
+  const bodyHtml = `
+      <div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#0f172a;line-height:1.5;">
+        <h2 style="font-size:18px;margin-bottom:8px;">Join ${safeOrgName} on HelpDesk</h2>
+        <p style="font-size:14px;color:#334155;">
+          ${inviterLine} to join <strong>${safeOrgName}</strong> as <strong>${safeRoleName}</strong>.
+        </p>
+        <p style="margin:24px 0;">
+          <a href="${safeUrl}" style="display:inline-block;background:#2563eb;color:#ffffff;padding:11px 18px;border-radius:6px;text-decoration:none;font-size:14px;font-weight:600;">
+            Accept Invitation &amp; Set Password
+          </a>
+        </p>
+        <p style="font-size:12px;color:#64748b;">
+          Or copy and paste this link into your browser:<br />
+          <a href="${safeUrl}" style="color:#2563eb;word-break:break-all;">${safeUrl}</a>
+        </p>
+        <p style="font-size:11px;color:#94a3b8;margin-top:20px;">
+          This invitation link expires in 7 days.
+        </p>
+      </div>
+    `;
+  const inviterPlain = params.inviterName
+    ? `${params.inviterName} has invited you`
+    : "You have been invited";
+  const bodyText = `${inviterPlain} to join ${params.orgName} on HelpDesk as ${params.roleName}.\n\nAccept your invitation and set your password here:\n${params.fullInviteUrl}\n\nThis link expires in 7 days.`;
+
   try {
     const tenantDb = getTenantDb(params.orgId);
     const [connectedMb] = await tenantDb
@@ -62,75 +110,76 @@ async function sendInvitationEmail(params: {
       )
       .limit(1);
 
-    if (!connectedMb) {
+    let mailboxSendError: string | undefined;
+
+    if (connectedMb) {
+      try {
+        const rawMime = await buildRfc5322Mime({
+          fromName: connectedMb.mailboxName || params.orgName,
+          fromEmail: connectedMb.mailboxEmail,
+          to: [params.recipientEmail],
+          subject,
+          bodyText,
+          bodyHtml,
+          extraHeaders: {
+            "Auto-Submitted": "auto-generated",
+            "X-Auto-Response-Suppress": "All",
+            "X-HelpDesk-System-Email": "team-invitation",
+          },
+        });
+
+        const sentRes = await sendViaMailboxProvider({
+          mailboxId: connectedMb.mailboxId,
+          organizationId: params.orgId,
+          rawMime,
+        });
+
+        if (sentRes?.id) {
+          await tenantDb
+            .insert(processedGmailEvents)
+            .values({
+              organizationId: params.orgId,
+              mailboxId: connectedMb.mailboxId,
+              gmailMessageId: sentRes.id,
+              gmailThreadId: sentRes.threadId || null,
+              processedAt: new Date(),
+            })
+            .onConflictDoNothing()
+            .catch(() => { });
+        }
+
+        return { emailSent: true, sentFrom: connectedMb.mailboxEmail };
+      } catch (mbErr) {
+        mailboxSendError =
+          mbErr instanceof Error ? mbErr.message : "Failed to send via mailbox.";
+        console.warn(
+          `[Team Invite] Mailbox send failed (${connectedMb.mailboxEmail}), attempting system email fallback:`,
+          mailboxSendError
+        );
+      }
+    }
+
+    if (isSystemSmtpConfigured() || (await canSendSystemEmail())) {
+      await sendSystemEmail({
+        to: params.recipientEmail,
+        subject,
+        html: bodyHtml,
+        text: bodyText,
+      });
       return {
-        emailSent: false,
-        emailError: "No connected mailbox found in this organization.",
+        emailSent: true,
+        sentFrom: isSystemSmtpConfigured()
+          ? getSystemEmailFromAddress()
+          : "system fallback mailbox",
       };
     }
 
-    const subject = `You're invited to join ${params.orgName} on HelpDesk`;
-    const inviterLine = params.inviterName
-      ? `${params.inviterName} has invited you`
-      : "You have been invited";
-
-    const bodyHtml = `
-      <div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#0f172a;line-height:1.5;">
-        <h2 style="font-size:18px;margin-bottom:8px;">Join ${params.orgName} on HelpDesk</h2>
-        <p style="font-size:14px;color:#334155;">
-          ${inviterLine} to join <strong>${params.orgName}</strong> as <strong>${params.roleName}</strong>.
-        </p>
-        <p style="margin:24px 0;">
-          <a href="${params.fullInviteUrl}" style="display:inline-block;background:#2563eb;color:#ffffff;padding:11px 18px;border-radius:6px;text-decoration:none;font-size:14px;font-weight:600;">
-            Accept Invitation &amp; Set Password
-          </a>
-        </p>
-        <p style="font-size:12px;color:#64748b;">
-          Or copy and paste this link into your browser:<br />
-          <a href="${params.fullInviteUrl}" style="color:#2563eb;word-break:break-all;">${params.fullInviteUrl}</a>
-        </p>
-        <p style="font-size:11px;color:#94a3b8;margin-top:20px;">
-          This invitation link expires in 7 days.
-        </p>
-      </div>
-    `;
-    const bodyText = `${inviterLine} to join ${params.orgName} on HelpDesk as ${params.roleName}.\n\nAccept your invitation and set your password here:\n${params.fullInviteUrl}\n\nThis link expires in 7 days.`;
-
-    const rawMime = await buildRfc5322Mime({
-      fromName: connectedMb.mailboxName || params.orgName,
-      fromEmail: connectedMb.mailboxEmail,
-      to: [params.recipientEmail],
-      subject,
-      bodyText,
-      bodyHtml,
-      extraHeaders: {
-        "Auto-Submitted": "auto-generated",
-        "X-Auto-Response-Suppress": "All",
-        "X-HelpDesk-System-Email": "team-invitation",
-      },
-    });
-
-    const sentRes = await sendViaMailboxProvider({
-      mailboxId: connectedMb.mailboxId,
-      organizationId: params.orgId,
-      rawMime,
-    });
-
-    if (sentRes?.id) {
-      await tenantDb
-        .insert(processedGmailEvents)
-        .values({
-          organizationId: params.orgId,
-          mailboxId: connectedMb.mailboxId,
-          gmailMessageId: sentRes.id,
-          gmailThreadId: sentRes.threadId || null,
-          processedAt: new Date(),
-        })
-        .onConflictDoNothing()
-        .catch(() => { });
-    }
-
-    return { emailSent: true, sentFrom: connectedMb.mailboxEmail };
+    return {
+      emailSent: false,
+      emailError:
+        mailboxSendError ||
+        "No connected mailbox found and Resend (RESEND_API_KEY) is not configured in Cloudflare Worker secrets.",
+    };
   } catch (err) {
     return {
       emailSent: false,
@@ -594,6 +643,92 @@ export async function POST(request: NextRequest) {
       });
 
       return NextResponse.json({ ok: true, signatureHtml: sigHtml });
+    }
+
+    // Action 3: Resend Pending Invitation
+    if (body.action === "resend_invite") {
+      const invitationId = String(body.invitationId || "").trim();
+      if (!invitationId) {
+        return NextResponse.json(
+          { error: "invitationId is required." },
+          { status: 400 }
+        );
+      }
+
+      const [pendingInvite] = await db
+        .select({
+          id: organizationInvitations.id,
+          email: organizationInvitations.email,
+          token: organizationInvitations.token,
+          expiresAt: organizationInvitations.expiresAt,
+          roleName: roles.name,
+          orgName: organizations.name,
+        })
+        .from(organizationInvitations)
+        .innerJoin(roles, eq(organizationInvitations.roleId, roles.id))
+        .innerJoin(
+          organizations,
+          eq(organizationInvitations.organizationId, organizations.id)
+        )
+        .where(
+          and(
+            eq(organizationInvitations.id, invitationId),
+            eq(organizationInvitations.organizationId, orgId),
+            isNull(organizationInvitations.acceptedAt)
+          )
+        )
+        .limit(1);
+
+      if (!pendingInvite) {
+        return NextResponse.json(
+          { error: "Pending invitation not found." },
+          { status: 404 }
+        );
+      }
+
+      if (pendingInvite.expiresAt && pendingInvite.expiresAt <= new Date()) {
+        await db
+          .update(organizationInvitations)
+          .set({ expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) })
+          .where(eq(organizationInvitations.id, pendingInvite.id));
+      }
+
+      const relativeInviteUrl = `/invite/${pendingInvite.token}?email=${encodeURIComponent(
+        pendingInvite.email
+      )}&role=${encodeURIComponent(pendingInvite.roleName)}&org=${encodeURIComponent(
+        pendingInvite.orgName || "Acme Cloud Support"
+      )}`;
+      const fullInviteUrl = `${resolvePublicOrigin(request)}${relativeInviteUrl}`;
+
+      const emailDispatch = await sendInvitationEmail({
+        orgId,
+        orgName: pendingInvite.orgName || "HelpDesk Workspace",
+        recipientEmail: pendingInvite.email,
+        roleName: pendingInvite.roleName,
+        fullInviteUrl,
+        inviterName: session?.name,
+      });
+
+      await recordAuditLog({
+        organizationId: orgId,
+        actorUserId: currentUserId,
+        action: "team.invitation_resent",
+        entityType: "organization_invitation",
+        entityId: pendingInvite.id,
+        metadata: {
+          invitedEmail: pendingInvite.email,
+          emailSent: emailDispatch.emailSent,
+          sentFrom: emailDispatch.sentFrom || null,
+        },
+      });
+
+      return NextResponse.json({
+        ok: true,
+        emailSent: emailDispatch.emailSent,
+        sentFrom: emailDispatch.sentFrom || null,
+        emailError: emailDispatch.emailError || null,
+        fullInviteUrl,
+      });
     }
 
     const email = String(body.email || "")

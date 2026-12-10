@@ -42,6 +42,18 @@ async function findFallbackConnectedMailbox() {
 }
 
 /**
+ * Resolves the configured system sender address for Resend HTTPS emails.
+ */
+export function getSystemEmailFromAddress(): string {
+  return (
+    getEnvVar("RESEND_FROM") ||
+    getEnvVar("SYSTEM_FROM_EMAIL") ||
+    getEnvVar("SMTP_FROM") ||
+    "HelpDesk <onboarding@resend.dev>"
+  );
+}
+
+/**
  * Checks whether Resend HTTPS transactional email is configured.
  * Cloudflare Workers cannot open raw outbound SMTP port 587/465 sockets.
  */
@@ -64,11 +76,7 @@ export async function canSendSystemEmail(): Promise<boolean> {
 
 export async function sendSystemEmail(options: SystemEmailOptions): Promise<void> {
   const resendApiKey = getEnvVar("RESEND_API_KEY");
-  const from =
-    getEnvVar("RESEND_FROM") ||
-    getEnvVar("SYSTEM_FROM_EMAIL") ||
-    getEnvVar("SMTP_FROM") ||
-    "HelpDesk <onboarding@resend.dev>";
+  const from = getSystemEmailFromAddress();
 
   if (resendApiKey) {
     const res = await fetch("https://api.resend.com/emails", {
