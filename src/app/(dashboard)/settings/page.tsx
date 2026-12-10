@@ -335,11 +335,13 @@ export default function SettingsPage() {
   const [hsIsPurging, setHsIsPurging] = React.useState(false);
   const [hsPurgeNotice, setHsPurgeNotice] = React.useState<string | null>(null);
   const [hsIsImporting, setHsIsImporting] = React.useState(false);
+  const [hsIsPausing, setHsIsPausing] = React.useState(false);
   const [hsImportProgress, setHsImportProgress] = React.useState<{
     percent: number;
     message: string;
   } | null>(null);
   const [hsImportResult, setHsImportResult] = React.useState<string | null>(null);
+  const [hsPausedNotice, setHsPausedNotice] = React.useState<string | null>(null);
 
   const handleDisconnectMailboxRow = async (
     id: string,
@@ -1275,9 +1277,10 @@ export default function SettingsPage() {
   const loadHelpScoutSettings = React.useCallback(async () => {
     setHsIsLoadingSettings(true);
     try {
-      const [res, purgeRes] = await Promise.all([
+      const [res, purgeRes, jobRes] = await Promise.all([
         fetch("/api/migration/helpscout/settings"),
         fetch("/api/migration/helpscout/purge"),
+        fetch("/api/migration/helpscout/import", { cache: "no-store" }),
       ]);
       if (res.ok) {
         const data = await res.json();
@@ -1293,12 +1296,98 @@ export default function SettingsPage() {
         const purgeData = await purgeRes.json();
         setHsExistingImportedCount(purgeData.count || 0);
       }
+      if (jobRes.ok) {
+        const jobData = await jobRes.json();
+        const job = jobData?.job;
+        if (job?.status === "running") {
+          setHsIsImporting(true);
+          setHsIsPausing(false);
+          setHsError(null);
+          setHsPausedNotice(null);
+          setHsImportResult(null);
+          setHsImportProgress({
+            percent: job.progress?.percent ?? 5,
+            message:
+              job.progress?.message || "Help Scout import is running in the background...",
+          });
+        } else if (job?.status === "paused") {
+          setHsIsImporting(false);
+          setHsIsPausing(false);
+          setHsImportProgress(null);
+          setHsPausedNotice(
+            job.progress?.message ||
+              "Previous import was paused. Click Import into Database to resume safely without duplicates."
+          );
+        }
+      }
     } catch (e) {
       console.warn("Failed to load Help Scout settings:", e);
     } finally {
       setHsIsLoadingSettings(false);
     }
   }, []);
+
+  React.useEffect(() => {
+    if (!hsIsImporting || activeTab !== "migration") return;
+
+    let cancelled = false;
+    const pollJob = async () => {
+      try {
+        const res = await fetch("/api/migration/helpscout/import", {
+          cache: "no-store",
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        const job = data?.job;
+        if (!job || cancelled) return;
+
+        if (job.status === "running") {
+          setHsImportProgress({
+            percent: job.progress?.percent ?? 5,
+            message:
+              job.progress?.message || "Help Scout import running in background...",
+          });
+        } else if (job.status === "completed") {
+          setHsIsImporting(false);
+          setHsIsPausing(false);
+          setHsImportProgress(null);
+          setHsPausedNotice(null);
+          setHsImportResult(
+            job.progress?.summaryMessage ||
+              job.progress?.message ||
+              "Help Scout import complete."
+          );
+          loadHelpScoutSettings();
+        } else if (job.status === "paused") {
+          setHsIsImporting(false);
+          setHsIsPausing(false);
+          setHsImportProgress(null);
+          setHsPausedNotice(
+            job.progress?.message ||
+              "Import paused. Click Import into Database to resume safely without duplicates."
+          );
+          loadHelpScoutSettings();
+        } else if (job.status === "failed") {
+          setHsIsImporting(false);
+          setHsIsPausing(false);
+          setHsImportProgress(null);
+          setHsError(
+            job.progress?.message ||
+              "Background Help Scout import failed."
+          );
+          loadHelpScoutSettings();
+        }
+      } catch {
+        // Ignore transient polling network blips while background job continues
+      }
+    };
+
+    const timer = setInterval(pollJob, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [hsIsImporting, activeTab, loadHelpScoutSettings]);
 
   React.useEffect(() => {
     if (!hsConnectionData?.mailboxes?.length || liveMailboxes.length === 0) return;
@@ -4635,100 +4724,100 @@ export default function SettingsPage() {
                           Writes verified conversations, threads, internal notes, contacts, companies, tags &amp; custom fields with <code>imported = true</code> (zero outbound emails).
                         </div>
                       </div>
-                      <Button
-                        size="sm"
-                        disabled={
-                          hsIsImporting ||
-                          !hsAppId.trim() ||
-                          !hsAppSecret.trim() ||
-                          Object.values(hsMailboxMappings).filter(Boolean).length === 0
-                        }
-                        className="bg-emerald-600 hover:bg-emerald-700 text-white"
-                        onClick={async () => {
-                          setHsIsImporting(true);
-                          setHsError(null);
-                          setHsImportResult(null);
-                          setHsImportProgress({
-                            percent: 2,
-                            message: "Starting Help Scout database import...",
-                          });
-                          try {
-                            const activeMappings = Object.fromEntries(
-                              Object.entries(hsMailboxMappings).filter(([, localId]) =>
-                                Boolean(localId)
-                              )
-                            );
-                            const res = await fetch("/api/migration/helpscout/import", {
-                              method: "POST",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({
-                                appId: hsAppId,
-                                appSecret: hsAppSecret,
-                                mailboxMappings: activeMappings,
-                                scope: hsScope,
-                              }),
-                            });
-                            if (!res.ok) {
-                              const errData = await res.json().catch(() => ({}));
-                              throw new Error(errData.error || "Failed to start import.");
-                            }
-                            const reader = res.body?.getReader();
-                            if (!reader) throw new Error("Streaming response not supported.");
-                            const decoder = new TextDecoder();
-                            let buffer = "";
-                            while (true) {
-                              const { done, value } = await reader.read();
-                              if (done) break;
-                              buffer += decoder.decode(value, { stream: true });
-                              const lines = buffer.split("\n");
-                              buffer = lines.pop() || "";
-                              for (const line of lines) {
-                                if (!line.trim()) continue;
-                                try {
-                                  const msg = JSON.parse(line);
-                                  if (msg.type === "progress") {
-                                    setHsImportProgress({
-                                      percent: msg.percent || 10,
-                                      message: msg.message || "Importing...",
-                                    });
-                                  } else if (msg.type === "complete") {
-                                    setHsImportProgress(null);
-                                    setHsImportResult(msg.message || "Import completed.");
-                                    loadHelpScoutSettings();
-                                  } else if (msg.type === "error") {
-                                    setHsImportProgress(null);
-                                    setHsError(msg.error || "Import error.");
-                                  }
-                                } catch { }
-                              }
-                            }
-                          } catch (err: any) {
-                            setHsError(err?.message || "Network error during import.");
-                            setHsImportProgress(null);
-                          } finally {
-                            setHsIsImporting(false);
+                      <div className="flex items-center gap-2">
+                        <Button
+                          size="sm"
+                          disabled={
+                            hsIsImporting ||
+                            !hsAppId.trim() ||
+                            !hsAppSecret.trim() ||
+                            Object.values(hsMailboxMappings).filter(Boolean).length === 0
                           }
-                        }}
-                      >
-                        {hsIsImporting ? (
-                          <>
-                            <RefreshCw className="h-3.5 w-3.5 animate-spin mr-1.5" />
-                            Importing...
-                          </>
-                        ) : (
-                          <>
-                            <Database className="h-3.5 w-3.5 mr-1.5" />
-                            Import into Database
-                          </>
+                          className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                          onClick={async () => {
+                            setHsIsImporting(true);
+                            setHsIsPausing(false);
+                            setHsError(null);
+                            setHsPausedNotice(null);
+                            setHsImportResult(null);
+                            setHsImportProgress({
+                              percent: 2,
+                              message: "Starting background Help Scout database import...",
+                            });
+                            try {
+                              const activeMappings = Object.fromEntries(
+                                Object.entries(hsMailboxMappings).filter(([, localId]) =>
+                                  Boolean(localId)
+                                )
+                              );
+                              const res = await fetch("/api/migration/helpscout/import", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                  appId: hsAppId,
+                                  appSecret: hsAppSecret,
+                                  mailboxMappings: activeMappings,
+                                  scope: hsScope,
+                                }),
+                              });
+                              const data = await res.json().catch(() => ({}));
+                              if (!res.ok) {
+                                throw new Error(data.error || "Failed to start import.");
+                              }
+                              const job = data?.job;
+                              setHsImportProgress({
+                                percent: job?.progress?.percent ?? 2,
+                                message:
+                                  job?.progress?.message ||
+                                  "Background import running on server...",
+                              });
+                            } catch (err: any) {
+                              setHsError(err?.message || "Failed to start Help Scout import.");
+                              setHsImportProgress(null);
+                              setHsIsImporting(false);
+                            }
+                          }}
+                        >
+                          {hsIsImporting ? (
+                            <>
+                              <RefreshCw className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                              Importing in Background...
+                            </>
+                          ) : (
+                            <>
+                              <Database className="h-3.5 w-3.5 mr-1.5" />
+                              Import into Database
+                            </>
+                          )}
+                        </Button>
+                        {hsIsImporting && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={hsIsPausing}
+                            className="border-amber-300 text-amber-800 hover:bg-amber-50"
+                            onClick={async () => {
+                              setHsIsPausing(true);
+                              try {
+                                await fetch("/api/migration/helpscout/import", {
+                                  method: "DELETE",
+                                });
+                              } catch {
+                                setHsIsPausing(false);
+                              }
+                            }}
+                          >
+                            {hsIsPausing ? "Pausing..." : "Pause Import"}
+                          </Button>
                         )}
-                      </Button>
+                      </div>
                     </div>
 
                     {hsImportProgress && (
                       <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-3 space-y-1.5">
-                        <div className="flex items-center justify-between text-xs text-emerald-900 font-medium">
+                        <div className="flex items-center justify-between text-xs text-emerald-900 font-medium gap-3">
                           <span>{hsImportProgress.message}</span>
-                          <span className="font-bold">{hsImportProgress.percent}%</span>
+                          <span className="font-bold shrink-0">{hsImportProgress.percent}%</span>
                         </div>
                         <div className="w-full bg-emerald-200/60 rounded-full h-2 overflow-hidden">
                           <div
@@ -4736,6 +4825,16 @@ export default function SettingsPage() {
                             style={{ width: `${Math.min(100, Math.max(5, hsImportProgress.percent))}%` }}
                           />
                         </div>
+                        <p className="text-[11px] text-emerald-800/80">
+                          Running in the background on Cloudflare — you can safely navigate away, refresh, or close this browser tab.
+                        </p>
+                      </div>
+                    )}
+
+                    {hsPausedNotice && (
+                      <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2">
+                        <AlertCircle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                        <span>{hsPausedNotice}</span>
                       </div>
                     )}
 

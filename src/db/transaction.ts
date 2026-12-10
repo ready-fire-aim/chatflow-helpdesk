@@ -1,6 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { getDb, type DbClient } from "./index";
-import { organizations } from "./schema";
+import { conversations, organizations } from "./schema";
 
 export type TransactionClient = DbClient;
 
@@ -21,20 +21,59 @@ export async function withTransaction<T>(
 }
 
 /**
- * Atomically increments and returns the next per-organization conversation number.
+ * Synchronizes organizations.lastConversationNumber so it is at least as high
+ * as the maximum existing conversation ticket number for the organization (SQLite/D1-safe).
  */
-export async function nextConversationNumber(
-  tx: TransactionClient,
+export async function syncOrganizationConversationCounter(
+  dbClient: TransactionClient,
   organizationId: string
 ): Promise<number> {
-  const [updated] = await tx
+  const [maxRow] = await dbClient
+    .select({
+      maxNumber: sql<number>`COALESCE(MAX(${conversations.number}), 0)`,
+    })
+    .from(conversations)
+    .where(eq(conversations.organizationId, organizationId));
+
+  const maxExisting = Number(maxRow?.maxNumber || 0);
+
+  const [updated] = await dbClient
     .update(organizations)
     .set({
-      lastConversationNumber: sql`${organizations.lastConversationNumber} + 1`,
+      lastConversationNumber: sql`MAX(COALESCE(${organizations.lastConversationNumber}, 1000), ${maxExisting})`,
       updatedAt: new Date(),
     })
     .where(eq(organizations.id, organizationId))
     .returning({ num: organizations.lastConversationNumber });
 
-  return updated?.num ?? Math.floor(1000 + Math.random() * 9000);
+  return Number(updated?.num ?? Math.max(1000, maxExisting));
+}
+
+/**
+ * Atomically increments and returns the next per-organization conversation number,
+ * automatically advancing past any imported ticket numbers.
+ */
+export async function nextConversationNumber(
+  tx: TransactionClient,
+  organizationId: string
+): Promise<number> {
+  const [maxRow] = await tx
+    .select({
+      maxNumber: sql<number>`COALESCE(MAX(${conversations.number}), 0)`,
+    })
+    .from(conversations)
+    .where(eq(conversations.organizationId, organizationId));
+
+  const maxExisting = Number(maxRow?.maxNumber || 0);
+
+  const [updated] = await tx
+    .update(organizations)
+    .set({
+      lastConversationNumber: sql`MAX(COALESCE(${organizations.lastConversationNumber}, 1000), ${maxExisting}) + 1`,
+      updatedAt: new Date(),
+    })
+    .where(eq(organizations.id, organizationId))
+    .returning({ num: organizations.lastConversationNumber });
+
+  return updated?.num ?? Math.max(1000, maxExisting) + 1;
 }

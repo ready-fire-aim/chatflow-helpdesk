@@ -76,6 +76,13 @@ export async function executeQueuedJob(
       await processClearHistoryJobStep(payload as never);
       return;
     }
+    case QUEUE_NAMES.MIGRATION_IMPORT: {
+      const { processHelpScoutImportStep } = await import(
+        "@/lib/migration/helpscout/background-runner"
+      );
+      await processHelpScoutImportStep(payload as never);
+      return;
+    }
     default:
       console.warn(`[d1-queue] Unknown queue '${queueName}', skipping.`);
   }

@@ -137,6 +137,32 @@ export const migrationJobs = sqliteTable(
         messagesImported: number;
         kbArticlesImported: number;
         lastCursor?: string;
+        percent?: number;
+        message?: string;
+        phase?: string;
+        processedConversations?: number;
+        totalConversations?: number;
+        notesImported?: number;
+        attachmentsImported?: number;
+        companiesImported?: number;
+        tagsImported?: number;
+        assignedConversationsCount?: number;
+        matchedTeamMembersCount?: number;
+        mentionsLinkedCount?: number;
+        messagesAttributedCount?: number;
+        tagsLinkedCount?: number;
+        syncMissingTags?: boolean;
+        overwriteExistingAssignees?: boolean;
+        currentPage?: number;
+        totalPages?: number;
+        scope?: string;
+        summaryMessage?: string;
+        perMailbox?: Array<{
+          hsMailboxId: number;
+          hsMailboxName: string;
+          targetMailboxName: string;
+          conversationsCount: number;
+        }>;
       }>()
       .default({
         mailboxesImported: 0,
