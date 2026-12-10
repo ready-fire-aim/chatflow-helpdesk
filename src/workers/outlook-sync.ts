@@ -7,6 +7,7 @@ import {
   syncLogs,
   type MailboxSyncProgress,
 } from "@/db/schema";
+import { isMailboxClearHistoryRunning } from "@/lib/mailbox/clear-history-runner";
 import { ingestParsedEmail } from "@/lib/gmail/ingestion";
 import {
   getMessageAttachments,
@@ -103,6 +104,13 @@ async function executeOutlookSyncJob(
     .limit(1);
 
   if (!mailbox || !mailbox.isActive) {
+    return { syncedMessagesCount: 0, updatedEventsCount: 0 };
+  }
+
+  if (await isMailboxClearHistoryRunning(organizationId, mailboxId)) {
+    console.info(
+      `[outlook-sync] Skipping mailbox ${mailboxId} while clear-history job is running`
+    );
     return { syncedMessagesCount: 0, updatedEventsCount: 0 };
   }
 

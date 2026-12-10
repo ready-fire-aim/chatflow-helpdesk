@@ -9,6 +9,7 @@ export const QUEUE_NAMES = {
   NOTIFICATIONS_DISPATCH: "notifications.dispatch",
   REPORTS_SNAPSHOT: "reports.snapshot",
   MIGRATION_IMPORT: "migration.import",
+  MAILBOX_CLEAR_HISTORY: "mailbox.clear_history",
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
@@ -72,6 +73,12 @@ export const QUEUE_OPTIONS = {
     retryBackoff: true,
     retryDelay: 30,
     expireInSeconds: 1800,
+  },
+  [QUEUE_NAMES.MAILBOX_CLEAR_HISTORY]: {
+    retryLimit: 5,
+    retryBackoff: true,
+    retryDelay: 15,
+    expireInSeconds: 600,
   },
 } as const;
 

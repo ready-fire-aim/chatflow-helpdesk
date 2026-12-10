@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Eraser,
   ExternalLink,
   KeyRound,
   Mail,
@@ -254,6 +255,39 @@ export default function SettingsPage() {
     "google" | "microsoft" | "zoho"
   >("google");
   const [selectedMailboxIdForDetail, setSelectedMailboxIdForDetail] = React.useState<string | null>(null);
+  const [clearHistoryMailbox, setClearHistoryMailbox] = React.useState<{
+    id: string;
+    name: string;
+    email: string;
+  } | null>(null);
+  const [clearHistoryScope, setClearHistoryScope] = React.useState<
+    "all" | "before_date"
+  >("all");
+  const [clearHistoryBeforeDate, setClearHistoryBeforeDate] = React.useState(
+    () => new Date().toISOString().slice(0, 10)
+  );
+  const [clearHistoryPreview, setClearHistoryPreview] = React.useState<{
+    loading: boolean;
+    count: number | null;
+    helpscoutPreservedCount: number;
+  }>({ loading: false, count: null, helpscoutPreservedCount: 0 });
+  const [isClearingHistory, setIsClearingHistory] = React.useState(false);
+  const [clearHistoryError, setClearHistoryError] = React.useState<
+    string | null
+  >(null);
+  const [activeClearHistoryJob, setActiveClearHistoryJob] = React.useState<{
+    mailboxId: string;
+    mailboxEmail: string;
+    status: "running" | "completed" | "failed";
+    phase: string;
+    totalConversations: number;
+    deletedConversations: number;
+    totalAttachments: number;
+    deletedAttachments: number;
+    reanchoredCursor: boolean;
+    message: string;
+    error?: string | null;
+  } | null>(null);
   const [syncingMailboxId, setSyncingMailboxId] = React.useState<string | null>(null);
   const [syncFeedback, setSyncFeedback] = React.useState<{ [id: string]: string }>({});
   const [mailboxBanner, setMailboxBanner] = React.useState<{
@@ -413,6 +447,199 @@ export default function SettingsPage() {
       setSyncFeedback((prev) => ({ ...prev, [id]: "Sync failed" }));
     } finally {
       setSyncingMailboxId(null);
+    }
+  };
+
+  React.useEffect(() => {
+    if (!clearHistoryMailbox) return;
+    let cancelled = false;
+    setClearHistoryPreview((prev) => ({ ...prev, loading: true }));
+    setClearHistoryError(null);
+
+    const qs =
+      clearHistoryScope === "before_date" && clearHistoryBeforeDate
+        ? `?beforeDate=${encodeURIComponent(clearHistoryBeforeDate)}`
+        : "";
+
+    fetch(`/api/mailboxes/${clearHistoryMailbox.id}/clear-history${qs}`)
+      .then((res) => res.json().then((d) => ({ ok: res.ok, d })))
+      .then(({ ok, d }) => {
+        if (cancelled) return;
+        if (!ok) {
+          setClearHistoryError(d?.error || "Failed to load preview count.");
+          setClearHistoryPreview({
+            loading: false,
+            count: null,
+            helpscoutPreservedCount: 0,
+          });
+          return;
+        }
+        setClearHistoryPreview({
+          loading: false,
+          count: Number(d?.count ?? 0),
+          helpscoutPreservedCount: Number(d?.helpscoutPreservedCount ?? 0),
+        });
+        if (d?.job?.status === "running") {
+          setActiveClearHistoryJob({
+            mailboxId: clearHistoryMailbox.id,
+            mailboxEmail: clearHistoryMailbox.email,
+            ...d.job,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setClearHistoryError("Network error loading preview count.");
+          setClearHistoryPreview({
+            loading: false,
+            count: null,
+            helpscoutPreservedCount: 0,
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [clearHistoryMailbox, clearHistoryScope, clearHistoryBeforeDate]);
+
+  React.useEffect(() => {
+    if (
+      !activeClearHistoryJob ||
+      activeClearHistoryJob.status !== "running"
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const mailboxId = activeClearHistoryJob.mailboxId;
+    const mailboxEmail = activeClearHistoryJob.mailboxEmail;
+
+    const pollStatus = async () => {
+      try {
+        const res = await fetch(
+          `/api/mailboxes/${mailboxId}/clear-history`,
+          { cache: "no-store" }
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
+
+        const job = data?.job;
+        if (!job) {
+          setActiveClearHistoryJob(null);
+          return;
+        }
+
+        if (job.status === "running") {
+          setActiveClearHistoryJob({
+            mailboxId,
+            mailboxEmail,
+            ...job,
+          });
+        } else if (job.status === "completed") {
+          setActiveClearHistoryJob(null);
+          setMailboxBanner({
+            type: "success",
+            message:
+              job.message ||
+              `Cleared synced conversations for ${mailboxEmail} in HelpDesk.`,
+          });
+          loadMailboxes();
+          loadAuditLogs();
+          window.dispatchEvent(new CustomEvent("inbox:refresh-counts"));
+        } else if (job.status === "failed") {
+          setActiveClearHistoryJob(null);
+          setMailboxBanner({
+            type: "error",
+            message:
+              job.error ||
+              job.message ||
+              `Failed to clear synced history for ${mailboxEmail}.`,
+          });
+        }
+      } catch {
+        // Ignore transient network errors while background clear job runs
+      }
+    };
+
+    const timer = setInterval(pollStatus, 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [
+    activeClearHistoryJob?.mailboxId,
+    activeClearHistoryJob?.status,
+    activeClearHistoryJob?.mailboxEmail,
+  ]);
+
+  const handleConfirmClearHistory = async () => {
+    if (!clearHistoryMailbox) return;
+    setIsClearingHistory(true);
+    setClearHistoryError(null);
+
+    try {
+      const targetId = clearHistoryMailbox.id;
+      const targetEmail = clearHistoryMailbox.email;
+      const res = await fetch(
+        `/api/mailboxes/${targetId}/clear-history`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            beforeDate:
+              clearHistoryScope === "before_date" && clearHistoryBeforeDate
+                ? clearHistoryBeforeDate
+                : null,
+          }),
+        }
+      );
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setClearHistoryError(
+          data?.error || "Failed to clear synced mailbox history."
+        );
+        return;
+      }
+
+      setClearHistoryMailbox(null);
+
+      if (data?.job) {
+        if (data.job.status === "completed") {
+          setActiveClearHistoryJob(null);
+          setMailboxBanner({
+            type: "success",
+            message:
+              data.job.message ||
+              `Cleared synced conversations for ${targetEmail} in HelpDesk.`,
+          });
+          loadMailboxes();
+          loadAuditLogs();
+          window.dispatchEvent(new CustomEvent("inbox:refresh-counts"));
+        } else {
+          setMailboxBanner(null);
+          setActiveClearHistoryJob({
+            mailboxId: targetId,
+            mailboxEmail: targetEmail,
+            ...data.job,
+          });
+        }
+      } else {
+        const deletedCount = Number(data?.deletedConversationsCount || 0);
+        const reanchored = Boolean(data?.reanchoredCursor);
+        setMailboxBanner({
+          type: "success",
+          message: `Cleared ${deletedCount.toLocaleString()} synced conversation${deletedCount === 1 ? "" : "s"} for ${targetEmail} in HelpDesk${reanchored ? " and reset sync to new emails only" : ""}. Your Gmail/Outlook/Zoho inbox was untouched.`,
+        });
+        loadMailboxes();
+        loadAuditLogs();
+        window.dispatchEvent(new CustomEvent("inbox:refresh-counts"));
+      }
+    } catch {
+      setClearHistoryError("Network error while clearing synced history.");
+    } finally {
+      setIsClearingHistory(false);
     }
   };
 
@@ -2066,6 +2293,45 @@ export default function SettingsPage() {
                 </div>
               )}
 
+              {activeClearHistoryJob?.status === "running" && (() => {
+                const percent = Math.min(
+                  99,
+                  Math.round(
+                    (activeClearHistoryJob.deletedConversations /
+                      Math.max(1, activeClearHistoryJob.totalConversations)) *
+                      100
+                  )
+                );
+                return (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 space-y-2 text-xs text-amber-950">
+                    <div className="flex items-center justify-between gap-3 font-medium">
+                      <div className="flex items-center gap-2">
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin text-amber-700 shrink-0" />
+                        <span>{activeClearHistoryJob.message}</span>
+                      </div>
+                      <span className="font-bold tabular-nums shrink-0">
+                        {activeClearHistoryJob.phase === "reanchoring" ? "99%" : `${percent}%`}
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-amber-200/70">
+                      <div
+                        className="h-full rounded-full bg-amber-600 transition-all duration-300"
+                        style={{
+                          width: `${Math.max(
+                            4,
+                            activeClearHistoryJob.phase === "reanchoring" ? 99 : percent
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-amber-800/80">
+                      Running in background — safe to navigate away or refresh. Sync is paused for{" "}
+                      <strong>{activeClearHistoryJob.mailboxEmail}</strong> until cleanup completes.
+                    </p>
+                  </div>
+                );
+              })()}
+
               {oauthSetupMailboxId && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
                   <div className="space-y-0.5">
@@ -2430,6 +2696,30 @@ export default function SettingsPage() {
                                           <span>Reauthorize / Copy Link</span>
                                         </DropdownMenu.Item>
                                       )}
+
+                                      <DropdownMenu.Separator className="my-1 h-px bg-slate-100" />
+
+                                      <DropdownMenu.Item
+                                        disabled={isRowBusy}
+                                        onSelect={() => {
+                                          setClearHistoryScope("all");
+                                          setClearHistoryBeforeDate(
+                                            new Date()
+                                              .toISOString()
+                                              .slice(0, 10)
+                                          );
+                                          setClearHistoryError(null);
+                                          setClearHistoryMailbox({
+                                            id: mb.id,
+                                            name: mb.name,
+                                            email: mb.email,
+                                          });
+                                        }}
+                                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-amber-700 outline-none transition-colors cursor-pointer focus:bg-amber-50 data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
+                                      >
+                                        <Eraser className="h-3.5 w-3.5 text-amber-600" />
+                                        <span>Clear Synced History</span>
+                                      </DropdownMenu.Item>
 
                                       <DropdownMenu.Separator className="my-1 h-px bg-slate-100" />
 
@@ -4732,6 +5022,157 @@ export default function SettingsPage() {
           }}
           availableTeams={teamsList}
         />
+      )}
+
+      {/* Clear Synced History Modal */}
+      {clearHistoryMailbox && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700">
+                <Eraser className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Clear Synced History for {clearHistoryMailbox.name}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {clearHistoryMailbox.email}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-[11px] text-emerald-900 leading-relaxed space-y-1">
+              <div className="font-semibold text-emerald-800">
+                Safe Local Cleanup Only
+              </div>
+              <p>
+                Removes synced emails <strong>only inside HelpDesk</strong>.
+                Your actual emails in Gmail / Outlook / Zoho are{" "}
+                <strong>never deleted or trashed</strong>. Help Scout migrated
+                tickets and mailbox settings stay intact.
+              </p>
+            </div>
+
+            <div className="space-y-2.5">
+              <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 p-3 cursor-pointer hover:bg-slate-50">
+                <input
+                  type="radio"
+                  name="clearHistoryScope"
+                  checked={clearHistoryScope === "all"}
+                  onChange={() => setClearHistoryScope("all")}
+                  className="mt-0.5"
+                />
+                <div className="text-xs">
+                  <div className="font-semibold text-slate-900">
+                    All synced emails (reset to new emails only from now)
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Clears synced history and anchors the sync cursor to NOW so
+                    older emails do not sync back.
+                  </div>
+                </div>
+              </label>
+
+              <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 p-3 cursor-pointer hover:bg-slate-50">
+                <input
+                  type="radio"
+                  name="clearHistoryScope"
+                  checked={clearHistoryScope === "before_date"}
+                  onChange={() => setClearHistoryScope("before_date")}
+                  className="mt-0.5"
+                />
+                <div className="flex-1 text-xs space-y-2">
+                  <div>
+                    <div className="font-semibold text-slate-900">
+                      Synced emails older than a date
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Removes synced conversations created before the selected
+                      date and keeps newer ones.
+                    </div>
+                  </div>
+                  {clearHistoryScope === "before_date" && (
+                    <Input
+                      type="date"
+                      value={clearHistoryBeforeDate}
+                      onChange={(e) =>
+                        setClearHistoryBeforeDate(e.target.value)
+                      }
+                      className="h-8 text-xs"
+                    />
+                  )}
+                </div>
+              </label>
+            </div>
+
+            {clearHistoryError && (
+              <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {clearHistoryError}
+              </div>
+            )}
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700">
+              {clearHistoryPreview.loading ? (
+                <span>Counting synced conversations...</span>
+              ) : clearHistoryPreview.count !== null ? (
+                <div className="space-y-0.5">
+                  <div>
+                    <strong>
+                      {clearHistoryPreview.count.toLocaleString()}
+                    </strong>{" "}
+                    synced conversation
+                    {clearHistoryPreview.count === 1 ? "" : "s"} will be removed
+                    from HelpDesk.
+                  </div>
+                  {clearHistoryPreview.helpscoutPreservedCount > 0 && (
+                    <div className="text-[11px] text-emerald-700 font-medium">
+                      {clearHistoryPreview.helpscoutPreservedCount.toLocaleString()}{" "}
+                      Help Scout migrated ticket
+                      {clearHistoryPreview.helpscoutPreservedCount === 1
+                        ? ""
+                        : "s"}{" "}
+                      will be preserved.
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isClearingHistory}
+                onClick={() => {
+                  setClearHistoryMailbox(null);
+                  setClearHistoryError(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={
+                  isClearingHistory ||
+                  clearHistoryPreview.loading ||
+                  !clearHistoryPreview.count
+                }
+                onClick={handleConfirmClearHistory}
+                className="bg-amber-600 hover:bg-amber-700 text-white gap-1.5"
+              >
+                <Eraser className="h-3.5 w-3.5" />
+                <span>
+                  {isClearingHistory
+                    ? "Clearing..."
+                    : "Clear Synced History"}
+                </span>
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Delete Organization Confirmation Modal */}

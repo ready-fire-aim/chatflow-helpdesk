@@ -4,6 +4,7 @@ import { getTenantDb } from "@/db";
 import { mailboxConnections, mailboxes } from "@/db/schema";
 import { getServerSession } from "@/lib/auth-session";
 import { canUserAccessMailbox } from "@/lib/permissions";
+import { isMailboxClearHistoryRunning } from "@/lib/mailbox/clear-history-runner";
 import { isGmailProvider } from "@/lib/mailbox/types";
 import {
   isMailboxSyncRunningInProcess,
@@ -78,6 +79,16 @@ export async function POST(
             "Complete mailbox authorization first before running email sync.",
         },
         { status: 400 }
+      );
+    }
+
+    if (await isMailboxClearHistoryRunning(orgId, mailboxId)) {
+      return NextResponse.json(
+        {
+          error:
+            "Synced history cleanup is currently running for this mailbox. Sync will resume once cleanup finishes.",
+        },
+        { status: 409 }
       );
     }
 

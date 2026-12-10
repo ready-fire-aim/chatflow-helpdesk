@@ -21,6 +21,7 @@ import {
 } from "@/lib/gmail/client";
 import { parseGmailMessage } from "@/lib/gmail/parser";
 import { ingestParsedEmail } from "@/lib/gmail/ingestion";
+import { isMailboxClearHistoryRunning } from "@/lib/mailbox/clear-history-runner";
 import { isGmailProvider } from "@/lib/mailbox/types";
 import { getCfExecutionContext } from "@/cloudflare/env";
 import { TenantJobData } from "./boss";
@@ -351,6 +352,13 @@ async function executeGmailSyncJob(
     .limit(1);
 
   if (!mailbox || !mailbox.isActive) {
+    return { syncedMessagesCount: 0, updatedEventsCount: 0 };
+  }
+
+  if (await isMailboxClearHistoryRunning(organizationId, mailboxId)) {
+    console.info(
+      `[gmail-sync] Skipping mailbox ${mailboxId} while clear-history job is running`
+    );
     return { syncedMessagesCount: 0, updatedEventsCount: 0 };
   }
 

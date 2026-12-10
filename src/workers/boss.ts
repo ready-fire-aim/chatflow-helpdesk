@@ -69,6 +69,13 @@ export async function executeQueuedJob(
       await processZohoSyncJob(payload as never);
       return;
     }
+    case QUEUE_NAMES.MAILBOX_CLEAR_HISTORY: {
+      const { processClearHistoryJobStep } = await import(
+        "@/lib/mailbox/clear-history-runner"
+      );
+      await processClearHistoryJobStep(payload as never);
+      return;
+    }
     default:
       console.warn(`[d1-queue] Unknown queue '${queueName}', skipping.`);
   }
@@ -94,7 +101,10 @@ export async function runJobById(jobId: string): Promise<void> {
     .where(eq(backgroundJobs.id, job.id));
 
   try {
-    await executeQueuedJob(job.queueName, job.payload || {});
+    await executeQueuedJob(job.queueName, {
+      ...(job.payload || {}),
+      _jobId: job.id,
+    });
     await db
       .update(backgroundJobs)
       .set({
@@ -103,7 +113,12 @@ export async function runJobById(jobId: string): Promise<void> {
         lastError: null,
         updatedAt: new Date(),
       })
-      .where(eq(backgroundJobs.id, job.id));
+      .where(
+        and(
+          eq(backgroundJobs.id, job.id),
+          eq(backgroundJobs.status, "processing")
+        )
+      );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const nextAttempts = (job.attempts || 0) + 1;

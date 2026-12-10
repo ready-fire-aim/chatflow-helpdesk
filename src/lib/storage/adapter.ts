@@ -5,6 +5,7 @@ export interface StorageAdapter {
   upload(key: string, buffer: Buffer): Promise<string>;
   getBuffer(key: string): Promise<Buffer>;
   delete(key: string): Promise<void>;
+  deleteMany(keys: string[]): Promise<void>;
   createSignedUrl(key: string, expiresInSeconds?: number): string;
   verifySignedUrl(key: string, expires: number, signature: string): boolean;
   uploadObject(key: string, buffer: Buffer): Promise<string>;
@@ -25,6 +26,7 @@ abstract class BaseStorageAdapter implements StorageAdapter {
   abstract upload(key: string, buffer: Buffer): Promise<string>;
   abstract getBuffer(key: string): Promise<Buffer>;
   abstract delete(key: string): Promise<void>;
+  abstract deleteMany(keys: string[]): Promise<void>;
 
   protected sanitizeKey(key: string): string {
     return key.replace(/\.\./g, "").replace(/^\/+/, "");
@@ -109,6 +111,18 @@ export class CloudflareR2BindingAdapter extends BaseStorageAdapter {
     const safeKey = this.sanitizeKey(key);
     const bucket = this.getBucket();
     await bucket.delete(safeKey);
+  }
+
+  async deleteMany(keys: string[]): Promise<void> {
+    const uniqueKeys = Array.from(
+      new Set(keys.map((k) => this.sanitizeKey(k)).filter(Boolean))
+    );
+    if (uniqueKeys.length === 0) return;
+    const bucket = this.getBucket();
+    const BATCH_SIZE = 500;
+    for (let i = 0; i < uniqueKeys.length; i += BATCH_SIZE) {
+      await bucket.delete(uniqueKeys.slice(i, i + BATCH_SIZE));
+    }
   }
 }
 
