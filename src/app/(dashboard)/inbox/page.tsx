@@ -1259,7 +1259,7 @@ export default function SharedInboxPage() {
         setNewConvBodyText("");
         if (isComposeNewParam) {
           router.replace(
-            `/inbox?folder=${newConvStatus === "closed" ? "closed" : "open"}&conversationId=${encodeURIComponent(data.conversationId)}`,
+            `/inbox?folder=${newConvStatus === "closed" ? "closed" : "sent"}&conversationId=${encodeURIComponent(data.conversationId)}`,
             { scroll: false }
           );
           setSelectedId(data.conversationId);
@@ -1753,7 +1753,9 @@ export default function SharedInboxPage() {
           <div>Customer</div>
           <div>Conversation</div>
           <div className="text-right pr-3">Number</div>
-          <div className="text-right pr-2">Waiting ↓</div>
+          <div className="text-right pr-2">
+            {activeFolder === "sent" ? "Sent ↓" : "Waiting ↓"}
+          </div>
         </div>
 
         {/* Scrollable Conversation Rows (Matches Screenshot Exactly) */}

@@ -39,6 +39,7 @@ export interface FolderCountsMap {
   drafts: number;
   needsAttention: number;
   assigned: number;
+  sent: number;
   open: number;
   pending: number;
   closed: number;
@@ -57,6 +58,7 @@ const EMPTY_COUNTS: FolderCountsMap = {
   drafts: 0,
   needsAttention: 0,
   assigned: 0,
+  sent: 0,
   open: 0,
   pending: 0,
   closed: 0,

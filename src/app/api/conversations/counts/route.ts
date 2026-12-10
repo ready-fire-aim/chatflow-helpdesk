@@ -25,6 +25,7 @@ export async function GET(request: NextRequest) {
           drafts: 0,
           needsAttention: 0,
           assigned: 0,
+          sent: 0,
           open: 0,
           pending: 0,
           closed: 0,
@@ -53,12 +54,13 @@ export async function GET(request: NextRequest) {
     const [[agg], [activePolicies], [slaCounts]] = await Promise.all([
       db
         .select({
-          unassigned: sql<number>`COALESCE(SUM(CASE WHEN ${conversations.assignedUserId} IS NULL AND ${conversations.status} IN ('open', 'pending') AND ${conversations.state} = 'published' THEN 1 ELSE 0 END), 0)`,
-          mine: sql<number>`COALESCE(SUM(CASE WHEN ${conversations.assignedUserId} = ${session.userId} AND ${conversations.status} IN ('open', 'pending') AND ${conversations.state} = 'published' THEN 1 ELSE 0 END), 0)`,
+          unassigned: sql<number>`COALESCE(SUM(CASE WHEN ${conversations.assignedUserId} IS NULL AND (${conversations.lastReplyFrom} IS NULL OR ${conversations.lastReplyFrom} != 'user') AND ${conversations.status} IN ('open', 'pending') AND ${conversations.state} = 'published' THEN 1 ELSE 0 END), 0)`,
+          mine: sql<number>`COALESCE(SUM(CASE WHEN ${conversations.assignedUserId} = ${session.userId} AND (${conversations.lastReplyFrom} IS NULL OR ${conversations.lastReplyFrom} != 'user') AND ${conversations.status} IN ('open', 'pending') AND ${conversations.state} = 'published' THEN 1 ELSE 0 END), 0)`,
           starred: sql<number>`COALESCE(SUM(CASE WHEN ${conversations.isStarred} = 1 AND ${conversations.state} = 'published' THEN 1 ELSE 0 END), 0)`,
           drafts: sql<number>`COALESCE(SUM(CASE WHEN ${draftFilterClause} THEN 1 ELSE 0 END), 0)`,
           needsAttention: sql<number>`COALESCE(SUM(CASE WHEN ${conversations.customerWaitingSince} IS NOT NULL AND ${conversations.status} IN ('open', 'pending') AND ${conversations.state} = 'published' THEN 1 ELSE 0 END), 0)`,
-          assigned: sql<number>`COALESCE(SUM(CASE WHEN ${conversations.assignedUserId} IS NOT NULL AND ${conversations.status} IN ('open', 'pending') AND ${conversations.state} = 'published' THEN 1 ELSE 0 END), 0)`,
+          assigned: sql<number>`COALESCE(SUM(CASE WHEN ${conversations.assignedUserId} IS NOT NULL AND (${conversations.lastReplyFrom} IS NULL OR ${conversations.lastReplyFrom} != 'user') AND ${conversations.status} IN ('open', 'pending') AND ${conversations.state} = 'published' THEN 1 ELSE 0 END), 0)`,
+          sent: sql<number>`COALESCE(SUM(CASE WHEN ${conversations.lastReplyFrom} = 'user' AND ${conversations.status} IN ('open', 'pending') AND ${conversations.state} = 'published' THEN 1 ELSE 0 END), 0)`,
           open: sql<number>`COALESCE(SUM(CASE WHEN ${conversations.status} = 'open' AND ${conversations.state} = 'published' THEN 1 ELSE 0 END), 0)`,
           pending: sql<number>`COALESCE(SUM(CASE WHEN ${conversations.status} = 'pending' AND ${conversations.state} = 'published' THEN 1 ELSE 0 END), 0)`,
           closed: sql<number>`COALESCE(SUM(CASE WHEN ${conversations.status} = 'closed' AND ${conversations.state} = 'published' THEN 1 ELSE 0 END), 0)`,
@@ -99,6 +101,7 @@ export async function GET(request: NextRequest) {
         drafts: Number(agg?.drafts || 0),
         needsAttention: Number(agg?.needsAttention || 0),
         assigned: Number(agg?.assigned || 0),
+        sent: Number(agg?.sent || 0),
         open: Number(agg?.open || 0),
         pending: Number(agg?.pending || 0),
         closed: Number(agg?.closed || 0),

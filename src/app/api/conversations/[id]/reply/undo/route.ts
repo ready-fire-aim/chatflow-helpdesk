@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { getTenantDb } from "@/db";
 import {
   attachments,
@@ -118,10 +118,43 @@ export async function POST(
       .limit(1);
 
     if (conv) {
+      const [prevMsg] = await db
+        .select({
+          type: messages.type,
+          createdAt: messages.createdAt,
+          bodyText: messages.bodyText,
+        })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.organizationId, orgId),
+            eq(messages.conversationId, conv.id),
+            eq(messages.state, "published"),
+            inArray(messages.type, ["customer", "agent_reply"])
+          )
+        )
+        .orderBy(desc(messages.createdAt))
+        .limit(1);
+
       const revertUpdates: Partial<typeof conversations.$inferInsert> = {
         threadsCount: Math.max(1, (conv.threadsCount || 1) - 1),
         updatedAt: new Date(),
       };
+      if (prevMsg) {
+        revertUpdates.lastReplyAt = prevMsg.createdAt;
+        revertUpdates.preview = (prevMsg.bodyText || "").slice(0, 220);
+        if (prevMsg.type === "customer") {
+          revertUpdates.lastReplyFrom = "customer";
+          revertUpdates.customerWaitingSince = prevMsg.createdAt;
+        } else {
+          revertUpdates.lastReplyFrom = "user";
+          revertUpdates.lastAgentReplyAt = prevMsg.createdAt;
+          revertUpdates.customerWaitingSince = null;
+        }
+      } else {
+        revertUpdates.lastReplyFrom = null;
+        revertUpdates.customerWaitingSince = null;
+      }
       if (conv.status === "closed") {
         revertUpdates.status = "open";
         revertUpdates.closedAt = null;

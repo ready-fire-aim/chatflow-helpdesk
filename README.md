@@ -11,6 +11,8 @@
 
 <p align="center">
   <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/ready-fire-aim/chatflow-helpdesk"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a>
+  <br>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
 </p>
 
 <p align="center">
@@ -205,3 +207,9 @@ npm run preview
 ```
 
 Then visit `http://localhost:8787` (or `npm run dev` on `http://localhost:3000`).
+
+---
+
+## License
+
+[MIT](./LICENSE) © Ready Fire Aim. Use it, change it, self-host it, build on it.

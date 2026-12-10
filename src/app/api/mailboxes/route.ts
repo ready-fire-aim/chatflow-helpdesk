@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, count, eq, inArray, isNull } from "drizzle-orm";
+import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 import { getTenantDb } from "@/db";
 import {
   conversations,
@@ -121,7 +121,8 @@ export async function GET(request: NextRequest) {
             inArray(conversations.mailboxId, mailboxIds),
             eq(conversations.status, "open"),
             eq(conversations.state, "published"),
-            isNull(conversations.assignedUserId)
+            isNull(conversations.assignedUserId),
+            sql`(${conversations.lastReplyFrom} IS NULL OR ${conversations.lastReplyFrom} != 'user')`
           )
         )
         .groupBy(conversations.mailboxId);

@@ -128,6 +128,7 @@ export async function GET(request: NextRequest) {
       case "unassigned":
         conditions.push(
           isNull(conversations.assignedUserId),
+          sql`(${conversations.lastReplyFrom} IS NULL OR ${conversations.lastReplyFrom} != 'user')`,
           inArray(conversations.status, ["open", "pending"]),
           eq(conversations.state, "published")
         );
@@ -135,6 +136,7 @@ export async function GET(request: NextRequest) {
       case "mine":
         conditions.push(
           eq(conversations.assignedUserId, session.userId),
+          sql`(${conversations.lastReplyFrom} IS NULL OR ${conversations.lastReplyFrom} != 'user')`,
           inArray(conversations.status, ["open", "pending"]),
           eq(conversations.state, "published")
         );
@@ -169,6 +171,14 @@ export async function GET(request: NextRequest) {
       case "assigned":
         conditions.push(
           isNotNull(conversations.assignedUserId),
+          sql`(${conversations.lastReplyFrom} IS NULL OR ${conversations.lastReplyFrom} != 'user')`,
+          inArray(conversations.status, ["open", "pending"]),
+          eq(conversations.state, "published")
+        );
+        break;
+      case "sent":
+        conditions.push(
+          eq(conversations.lastReplyFrom, "user"),
           inArray(conversations.status, ["open", "pending"]),
           eq(conversations.state, "published")
         );
