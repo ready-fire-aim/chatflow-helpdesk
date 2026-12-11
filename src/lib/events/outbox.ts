@@ -52,11 +52,49 @@ export interface DomainEventInput {
   };
 }
 
+const DIRECT_AUTOMATION_TRIGGERS = new Set([
+  "conversation.created",
+  "customer.replied",
+  "agent.replied",
+  "status.changed",
+  "priority.changed",
+  "assignee.changed",
+  "team.changed",
+  "sla.at_risk",
+  "sla.breached",
+]);
+
+function resolveAutomationTriggerEvents(
+  eventType: string,
+  payload?: Record<string, unknown>
+): string[] {
+  if (DIRECT_AUTOMATION_TRIGGERS.has(eventType)) {
+    return [eventType];
+  }
+  if (eventType === "conversation.reply_sent") {
+    return ["agent.replied"];
+  }
+  if (
+    eventType === "conversation.updated" &&
+    payload?.updates &&
+    typeof payload.updates === "object"
+  ) {
+    const updates = payload.updates as Record<string, unknown>;
+    const triggers: string[] = [];
+    if (updates.status !== undefined) triggers.push("status.changed");
+    if (updates.priority !== undefined) triggers.push("priority.changed");
+    if (updates.assignedUserId !== undefined) triggers.push("assignee.changed");
+    if (updates.assignedTeamId !== undefined) triggers.push("team.changed");
+    return triggers;
+  }
+  return [];
+}
+
 /**
  * Emits a domain event using the Transactional Outbox Pattern:
  * 1. Atomically inserts into `conversation_events` (if conversation details are present)
  * 2. Inserts into `outbox_events` (pending worker pickup)
- * 3. Sends a PostgreSQL NOTIFY on `tenant_events` channel for sub-50ms SSE live updates
+ * 3. Immediately evaluates matching workflow automation rules (deduplicated via outboxRecord.id)
  */
 export async function emitDomainEvent(
   txOrDb: TransactionClient | typeof db,
@@ -107,6 +145,34 @@ export async function emitDomainEvent(
       status: "pending",
     })
     .returning();
+
+  if (input.conversationId && input.actorType !== "workflow") {
+    const triggerEvents = resolveAutomationTriggerEvents(
+      input.eventType,
+      input.payload
+    );
+    if (triggerEvents.length > 0) {
+      try {
+        const { runAutomationEvaluation } = await import(
+          "@/lib/automation/runner"
+        );
+        for (const triggerEvent of triggerEvents) {
+          await runAutomationEvaluation({
+            organizationId: input.organizationId,
+            conversationId: input.conversationId,
+            eventType: triggerEvent,
+            outboxEventId: outboxRecord?.id,
+            recursionDepth: 0,
+          });
+        }
+      } catch (autoErr) {
+        console.warn(
+          "[outbox] Immediate automation evaluation warning:",
+          autoErr
+        );
+      }
+    }
+  }
 
   return outboxRecord;
 }

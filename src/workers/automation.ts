@@ -6,6 +6,8 @@ export interface AutomationJobPayload extends TenantJobData {
   eventType: string;
   outboxEventId?: string;
   recursionDepth?: number;
+  targetWorkflowId?: string;
+  skipDelay?: boolean;
 }
 
 /**
@@ -16,8 +18,15 @@ export async function processAutomationJob(payload: AutomationJobPayload): Promi
   executedActionsCount: number;
   stoppedByRule: boolean;
 }> {
-  const { organizationId, conversationId, eventType, outboxEventId, recursionDepth } =
-    payload;
+  const {
+    organizationId,
+    conversationId,
+    eventType,
+    outboxEventId,
+    recursionDepth,
+    targetWorkflowId,
+    skipDelay,
+  } = payload;
 
   if (!organizationId || !conversationId) {
     throw new Error(
@@ -31,6 +40,8 @@ export async function processAutomationJob(payload: AutomationJobPayload): Promi
     eventType: eventType || "conversation.created",
     outboxEventId,
     recursionDepth: recursionDepth ?? 0,
+    targetWorkflowId,
+    skipDelay,
   });
 }
 

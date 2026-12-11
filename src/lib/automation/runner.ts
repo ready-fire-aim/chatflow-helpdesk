@@ -22,6 +22,8 @@ import {
   ActionDefinition,
   ActionResult,
 } from "./action-executor";
+import { enqueueTenantJob } from "@/workers/boss";
+import { QUEUE_NAMES } from "@/workers/queues";
 
 export interface AutomationEvaluateInput {
   organizationId: string;
@@ -29,6 +31,8 @@ export interface AutomationEvaluateInput {
   eventType: string;
   outboxEventId?: string;
   recursionDepth?: number;
+  targetWorkflowId?: string;
+  skipDelay?: boolean;
 }
 
 /**
@@ -161,16 +165,19 @@ export async function runAutomationEvaluation(
   }
 
   // 3. Load candidate active workflows for this trigger event
+  const workflowFilters = [
+    eq(workflows.organizationId, organizationId),
+    eq(workflows.isActive, true),
+    eq(workflows.triggerType, eventType),
+  ];
+  if (input.targetWorkflowId) {
+    workflowFilters.push(eq(workflows.id, input.targetWorkflowId));
+  }
+
   const candidateWorkflows = await db
     .select()
     .from(workflows)
-    .where(
-      and(
-        eq(workflows.organizationId, organizationId),
-        eq(workflows.isActive, true),
-        eq(workflows.triggerType, eventType)
-      )
-    )
+    .where(and(...workflowFilters))
     .orderBy(asc(workflows.executionOrder));
 
   if (candidateWorkflows.length === 0) {
@@ -238,6 +245,25 @@ export async function runAutomationEvaluation(
 
     if (!evalResult.passed) {
       continue; // Conditions did not match
+    }
+
+    if (!input.skipDelay && (wf.delaySeconds ?? 0) > 0) {
+      await enqueueTenantJob(
+        QUEUE_NAMES.AUTOMATION_EVALUATE,
+        organizationId,
+        {
+          conversationId,
+          eventType,
+          outboxEventId: outboxEventId
+            ? `${outboxEventId}:delayed:${wf.id}`
+            : undefined,
+          recursionDepth,
+          targetWorkflowId: wf.id,
+          skipDelay: true,
+        },
+        { startAfter: wf.delaySeconds }
+      );
+      continue;
     }
 
     matchedWorkflowsCount++;

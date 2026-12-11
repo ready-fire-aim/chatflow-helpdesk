@@ -115,6 +115,8 @@ const ACTION_OPTIONS = [
   { value: "add_tags", label: "Add Tags" },
   { value: "remove_tags", label: "Remove Tags" },
   { value: "add_internal_note", label: "Add Internal Note" },
+  { value: "send_auto_reply", label: "Send Auto-Reply" },
+  { value: "send_slack_or_email_alert", label: "Send Email Alert" },
   { value: "star_conversation", label: "Star Conversation" },
   { value: "move_to_mailbox", label: "Transfer to Mailbox" },
   { value: "trigger_webhook", label: "Trigger Webhook" },
@@ -775,6 +777,49 @@ export function WorkflowEditorDrawer({
                           />
                         )}
 
+                        {act.actionType === "send_auto_reply" && (
+                          <textarea
+                            value={String(act.actionPayload?.bodyText || "")}
+                            onChange={(e) =>
+                              handleUpdateAction(idx, act.actionType, {
+                                bodyText: e.target.value,
+                              })
+                            }
+                            placeholder="Auto-reply message sent to customer. Placeholders: {%customer.first_name%}, {%conversation.subject%}"
+                            rows={3}
+                            className="w-full rounded-md border border-slate-300 p-2 text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                          />
+                        )}
+
+                        {act.actionType === "send_slack_or_email_alert" && (
+                          <div className="space-y-2">
+                            <Input
+                              type="email"
+                              value={String(act.actionPayload?.target || "")}
+                              onChange={(e) =>
+                                handleUpdateAction(idx, act.actionType, {
+                                  ...act.actionPayload,
+                                  target: e.target.value,
+                                })
+                              }
+                              placeholder="Recipient email address (e.g. ops@company.com)"
+                              className="h-8 text-xs"
+                            />
+                            <textarea
+                              value={String(act.actionPayload?.message || "")}
+                              onChange={(e) =>
+                                handleUpdateAction(idx, act.actionType, {
+                                  ...act.actionPayload,
+                                  message: e.target.value,
+                                })
+                              }
+                              placeholder="Alert email body. Placeholders: {%customer.email%}, {%conversation.subject%}"
+                              rows={2}
+                              className="w-full rounded-md border border-slate-300 p-2 text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                            />
+                          </div>
+                        )}
+
                         {act.actionType === "move_to_mailbox" && (
                           <select
                             value={String(
@@ -852,6 +897,25 @@ export function WorkflowEditorDrawer({
                       </p>
                     </div>
                   </label>
+
+                  <div className="pt-1">
+                    <label className="block text-xs font-medium text-slate-800 mb-1">
+                      Execution Delay (seconds)
+                    </label>
+                    <Input
+                      type="number"
+                      min={0}
+                      step={10}
+                      value={delaySeconds}
+                      onChange={(e) =>
+                        setDelaySeconds(Math.max(0, Number(e.target.value || 0)))
+                      }
+                      className="h-8 w-40 text-xs"
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      0 runs immediately; values &gt; 0 delay execution via background queue.
+                    </p>
+                  </div>
                 </div>
               </div>
             </form>

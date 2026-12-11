@@ -122,10 +122,12 @@ export default function WorkflowsPage() {
       .then((data) => {
         if (Array.isArray(data?.members)) {
           setAvailableAgents(
-            data.members.map((m: { id: string; name: string }) => ({
-              id: m.id,
-              name: m.name,
-            }))
+            data.members
+              .map((m: { userId?: string; id?: string; name: string }) => ({
+                id: m.userId || m.id || "",
+                name: m.name,
+              }))
+              .filter((a: { id: string; name: string }) => Boolean(a.id))
           );
         }
       })

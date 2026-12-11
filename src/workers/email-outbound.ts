@@ -326,7 +326,7 @@ export async function processOutboundEmailJob(
         eq(messages.id, messageId),
         eq(messages.organizationId, organizationId),
         eq(messages.state, "pending_send"),
-        inArray(messages.sendStatus, ["queued_undo", "scheduled", "failed"])
+        inArray(messages.sendStatus, ["queued_undo", "scheduled", "queued", "failed"])
       )
     )
     .returning({ id: messages.id });
@@ -793,7 +793,7 @@ export async function processOutboundEmailJob(
       eventType: "agent.replied",
       conversationId: conv.id,
       mailboxId: mailbox.id,
-      actorType: "user",
+      actorType: msg.senderUserId ? "user" : "workflow",
       actorId: msg.senderUserId,
       payload: {
         conversationId: conv.id,

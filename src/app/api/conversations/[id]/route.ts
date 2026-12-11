@@ -13,6 +13,7 @@ import {
   messages,
   slaPolicies,
   tags,
+  teams,
   users,
 } from "@/db/schema";
 import { calculateSlaStatus } from "@/lib/sla/calculator";
@@ -540,6 +541,37 @@ export async function PATCH(
         lineItemText = `assigned to ${assignee?.name || "an agent"}`;
       } else {
         lineItemText = "unassigned this conversation";
+      }
+    }
+
+    // Team change
+    if (body.assignedTeamId !== undefined) {
+      if (body.assignedTeamId) {
+        const [teamRow] = await db
+          .select({ id: teams.id, name: teams.name })
+          .from(teams)
+          .where(
+            and(
+              eq(teams.id, String(body.assignedTeamId)),
+              eq(teams.organizationId, orgId)
+            )
+          )
+          .limit(1);
+
+        if (!teamRow) {
+          return NextResponse.json(
+            { error: "Team not found." },
+            { status: 400 }
+          );
+        }
+
+        updateValues.assignedTeamId = teamRow.id;
+        actionType = "team_changed";
+        lineItemText = `assigned to team ${teamRow.name}`;
+      } else {
+        updateValues.assignedTeamId = null;
+        actionType = "team_changed";
+        lineItemText = "unassigned from team";
       }
     }
 

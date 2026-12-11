@@ -1,10 +1,11 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { DbClient } from "@/db";
 import {
   conversations,
   conversationEvents,
   conversationTags,
   messages,
+  organizationMemberships,
   tags,
   slaPolicies,
   conversationSlaTracking,
@@ -12,6 +13,10 @@ import {
   users,
 } from "@/db/schema";
 import { ConversationEvaluationContext } from "./condition-evaluator";
+import { sanitizeEmailHtml } from "@/lib/security/sanitize-html";
+import { sendSystemEmail } from "@/lib/system-mailer";
+import { enqueueTenantJob } from "@/workers/boss";
+import { QUEUE_NAMES } from "@/workers/queues";
 
 export interface ActionDefinition {
   id?: string;
@@ -27,6 +32,22 @@ export interface ActionResult {
   details?: Record<string, unknown>;
   error?: string;
   stopProcessingNextWorkflows?: boolean;
+}
+
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function isAutomatedSenderAddress(email: string): boolean {
+  const localPart = email.trim().toLowerCase().split("@")[0] || "";
+  return /^(noreply|no-reply|do-not-reply|donotreply|mailer-daemon|postmaster)([+._-]|$)/.test(
+    localPart
+  );
 }
 
 /**
@@ -58,25 +79,75 @@ export async function executeWorkflowAction(
   try {
     switch (actionType) {
       case "assign_agent": {
-        const userId = String(actionPayload.userId || "").trim();
-        if (userId) {
+        const rawTarget = String(actionPayload.userId || "").trim();
+        if (!rawTarget) {
+          return { stepOrder, actionType, status: "failed", error: "No agent specified." };
+        }
+        const normalized = rawTarget.toLowerCase();
+        const isUuid =
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+            rawTarget
+          );
+        const matchConditions = [
+          sql`LOWER(${users.name}) = ${normalized}`,
+          sql`LOWER(${users.email}) = ${normalized}`,
+        ];
+        if (isUuid) {
+          matchConditions.unshift(eq(users.id, rawTarget));
+        }
+        const [matchedMember] = await db
+          .select({ userId: users.id })
+          .from(organizationMemberships)
+          .innerJoin(users, eq(organizationMemberships.userId, users.id))
+          .where(
+            and(
+              eq(organizationMemberships.organizationId, context.organizationId),
+              or(...matchConditions)!
+            )
+          )
+          .limit(1);
+
+        if (!matchedMember?.userId) {
+          return {
+            stepOrder,
+            actionType,
+            status: "failed",
+            error: `Agent "${rawTarget}" not found in this organization.`,
+          };
+        }
+
+        await db
+          .update(conversations)
+          .set({ assignedUserId: matchedMember.userId, updatedAt: new Date() })
+          .where(
+            and(
+              eq(conversations.id, context.conversationId),
+              eq(conversations.organizationId, context.organizationId)
+            )
+          );
+        context.assignedUserId = matchedMember.userId;
+        return {
+          stepOrder,
+          actionType,
+          status: "success",
+          details: { assignedUserId: matchedMember.userId },
+        };
+      }
+
+      case "assign_team": {
+        const teamId = String(actionPayload.teamId || "").trim();
+        if (teamId) {
           await db
             .update(conversations)
-            .set({ assignedUserId: userId, updatedAt: new Date() })
+            .set({ assignedTeamId: teamId, updatedAt: new Date() })
             .where(
               and(
                 eq(conversations.id, context.conversationId),
                 eq(conversations.organizationId, context.organizationId)
               )
             );
-          context.assignedUserId = userId;
+          context.assignedTeamId = teamId;
         }
-        return { stepOrder, actionType, status: "success", details: { assignedUserId: userId } };
-      }
-
-      case "assign_team": {
-        const teamId = String(actionPayload.teamId || "").trim();
-        // Conversation or routing team
         return { stepOrder, actionType, status: "success", details: { assignedTeamId: teamId } };
       }
 
@@ -236,20 +307,175 @@ export async function executeWorkflowAction(
             mailboxId: context.mailboxId,
             type: "internal_note",
             state: "published",
+            fromName: "Workflow Automation",
             bodyHtml: `<p>${interpolated}</p>`,
             bodyText: interpolated,
           });
+          await db
+            .update(conversations)
+            .set({
+              threadsCount: sql`${conversations.threadsCount} + 1`,
+              updatedAt: new Date(),
+            })
+            .where(
+              and(
+                eq(conversations.id, context.conversationId),
+                eq(conversations.organizationId, context.organizationId)
+              )
+            );
         }
         return { stepOrder, actionType, status: "success", details: { noteAdded: true } };
       }
 
       case "send_auto_reply": {
-        // Log auto-reply dispatch requirement
-        const bodyText = interpolateVariables(
-          String(actionPayload.bodyText || actionPayload.bodyHtml || "Thank you for reaching out."),
+        const rawText = String(actionPayload.bodyText || "").trim();
+        const rawHtml = String(actionPayload.bodyHtml || "").trim();
+
+        if (!rawText && !rawHtml) {
+          return {
+            stepOrder,
+            actionType,
+            status: "failed",
+            error: "Auto-reply body is empty.",
+          };
+        }
+
+        const interpolatedText = interpolateVariables(
+          rawText || rawHtml.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim(),
           context
         );
-        return { stepOrder, actionType, status: "success", details: { autoReplyQueued: true, preview: bodyText.slice(0, 100) } };
+        const bodyHtml = rawHtml
+          ? sanitizeEmailHtml(interpolateVariables(rawHtml, context))
+          : `<p>${escapeHtml(interpolatedText).replace(/\r?\n/g, "<br/>")}</p>`;
+
+        const [[conv], [mailbox]] = await Promise.all([
+          db
+            .select({
+              id: conversations.id,
+              mailboxId: conversations.mailboxId,
+              customerEmail: conversations.customerEmail,
+              gmailThreadId: conversations.gmailThreadId,
+            })
+            .from(conversations)
+            .where(
+              and(
+                eq(conversations.id, context.conversationId),
+                eq(conversations.organizationId, context.organizationId)
+              )
+            )
+            .limit(1),
+          db
+            .select({
+              id: mailboxes.id,
+              name: mailboxes.name,
+              email: mailboxes.email,
+            })
+            .from(mailboxes)
+            .where(
+              and(
+                eq(mailboxes.id, context.mailboxId),
+                eq(mailboxes.organizationId, context.organizationId)
+              )
+            )
+            .limit(1),
+        ]);
+
+        const recipient = String(
+          conv?.customerEmail || context.customerEmail || ""
+        ).trim();
+
+        if (!recipient || !mailbox) {
+          return {
+            stepOrder,
+            actionType,
+            status: "success",
+            details: {
+              autoReplySkipped: true,
+              reason: "missing_recipient_or_mailbox",
+            },
+          };
+        }
+
+        if (recipient.toLowerCase() === mailbox.email.toLowerCase()) {
+          return {
+            stepOrder,
+            actionType,
+            status: "success",
+            details: {
+              autoReplySkipped: true,
+              reason: "self_mailbox_loop_guard",
+            },
+          };
+        }
+
+        if (isAutomatedSenderAddress(recipient)) {
+          return {
+            stepOrder,
+            actionType,
+            status: "success",
+            details: {
+              autoReplySkipped: true,
+              reason: "automated_sender_guard",
+            },
+          };
+        }
+
+        const [insertedMsg] = await db
+          .insert(messages)
+          .values({
+            organizationId: context.organizationId,
+            conversationId: context.conversationId,
+            mailboxId: mailbox.id,
+            type: "agent_reply",
+            state: "pending_send",
+            sendStatus: "queued",
+            senderUserId: null,
+            fromEmail: mailbox.email,
+            fromName: mailbox.name || "HelpDesk",
+            toEmails: [recipient],
+            bodyHtml,
+            bodyText: interpolatedText,
+            inReplyTo: conv?.gmailThreadId
+              ? `<${conv.gmailThreadId}@mail.gmail.com>`
+              : null,
+          })
+          .returning({ id: messages.id });
+
+        await db
+          .update(conversations)
+          .set({
+            threadsCount: sql`${conversations.threadsCount} + 1`,
+            preview: interpolatedText.slice(0, 220),
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(conversations.id, context.conversationId),
+              eq(conversations.organizationId, context.organizationId)
+            )
+          );
+
+        await enqueueTenantJob(
+          QUEUE_NAMES.EMAIL_OUTBOUND,
+          context.organizationId,
+          {
+            messageId: insertedMsg.id,
+            conversationId: context.conversationId,
+            mailboxId: mailbox.id,
+          }
+        );
+
+        return {
+          stepOrder,
+          actionType,
+          status: "success",
+          details: {
+            autoReplyQueued: true,
+            messageId: insertedMsg.id,
+            to: recipient,
+            preview: interpolatedText.slice(0, 100),
+          },
+        };
       }
 
       case "apply_sla_policy": {
@@ -335,34 +561,98 @@ export async function executeWorkflowAction(
 
       case "trigger_webhook": {
         const url = String(actionPayload.url || "").trim();
-        if (url && (url.startsWith("http://") || url.startsWith("https://"))) {
-          try {
-            await fetch(url, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                event: context.triggerEvent,
-                conversation: {
-                  id: context.conversationId,
-                  subject: context.subject,
-                  status: context.status,
-                  priority: context.priority,
-                  customerEmail: context.customerEmail,
-                },
-                timestamp: new Date().toISOString(),
-              }),
-            });
-          } catch (fetchErr) {
-            // Non-blocking webhook dispatch
-          }
+        if (!url || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+          return {
+            stepOrder,
+            actionType,
+            status: "failed",
+            error: "Invalid or missing webhook URL.",
+            details: { webhookUrl: url },
+          };
         }
-        return { stepOrder, actionType, status: "success", details: { webhookUrl: url } };
+
+        try {
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: AbortSignal.timeout(10_000),
+            body: JSON.stringify({
+              event: context.triggerEvent,
+              conversation: {
+                id: context.conversationId,
+                subject: context.subject,
+                status: context.status,
+                priority: context.priority,
+                customerEmail: context.customerEmail,
+              },
+              timestamp: new Date().toISOString(),
+            }),
+          });
+
+          if (!res.ok) {
+            const snippet = (await res.text().catch(() => "")).slice(0, 200);
+            return {
+              stepOrder,
+              actionType,
+              status: "failed",
+              error: `Webhook returned HTTP ${res.status}`,
+              details: {
+                webhookUrl: url,
+                httpStatus: res.status,
+                responseSnippet: snippet,
+              },
+            };
+          }
+
+          return {
+            stepOrder,
+            actionType,
+            status: "success",
+            details: { webhookUrl: url, httpStatus: res.status },
+          };
+        } catch (fetchErr) {
+          return {
+            stepOrder,
+            actionType,
+            status: "failed",
+            error: fetchErr instanceof Error ? fetchErr.message : String(fetchErr),
+            details: { webhookUrl: url },
+          };
+        }
       }
 
       case "send_slack_or_email_alert": {
         const target = String(actionPayload.target || "").trim();
-        const msg = interpolateVariables(String(actionPayload.message || ""), context);
-        return { stepOrder, actionType, status: "success", details: { alertTarget: target, messagePreview: msg.slice(0, 100) } };
+        const rawMsg = String(actionPayload.message || "").trim();
+        const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target);
+
+        if (!isEmail || !rawMsg) {
+          return {
+            stepOrder,
+            actionType,
+            status: "failed",
+            error: "Valid recipient email and alert message are required.",
+          };
+        }
+
+        const msg = interpolateVariables(rawMsg, context);
+        await sendSystemEmail({
+          to: target,
+          subject: `[HelpDesk Alert] ${context.subject || "Conversation Update"}`,
+          text: msg,
+          html: `<p>${escapeHtml(msg).replace(/\r?\n/g, "<br/>")}</p>`,
+        });
+
+        return {
+          stepOrder,
+          actionType,
+          status: "success",
+          details: {
+            channel: "email",
+            alertTarget: target,
+            messagePreview: msg.slice(0, 100),
+          },
+        };
       }
 
       case "stop_processing": {
