@@ -64,23 +64,29 @@ async function sendInvitationEmail(params: {
   const safeUrl = escapeHtml(params.fullInviteUrl);
 
   const bodyHtml = `
-      <div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#0f172a;line-height:1.5;">
-        <h2 style="font-size:18px;margin-bottom:8px;">Join ${safeOrgName} on HelpDesk</h2>
-        <p style="font-size:14px;color:#334155;">
-          ${inviterLine} to join <strong>${safeOrgName}</strong> as <strong>${safeRoleName}</strong>.
-        </p>
-        <p style="margin:24px 0;">
-          <a href="${safeUrl}" style="display:inline-block;background:#2563eb;color:#ffffff;padding:11px 18px;border-radius:6px;text-decoration:none;font-size:14px;font-weight:600;">
-            Accept Invitation &amp; Set Password
-          </a>
-        </p>
-        <p style="font-size:12px;color:#64748b;">
-          Or copy and paste this link into your browser:<br />
-          <a href="${safeUrl}" style="color:#2563eb;word-break:break-all;">${safeUrl}</a>
-        </p>
-        <p style="font-size:11px;color:#94a3b8;margin-top:20px;">
-          This invitation link expires in 7 days.
-        </p>
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; width: 100%; max-width: 540px; box-sizing: border-box; margin: 0 auto; padding: 16px; color: #0f172a; line-height: 1.5;">
+        <div style="border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; background: #ffffff;">
+          <h2 style="margin: 0 0 12px; font-size: 18px; color: #0f172a;">Join ${safeOrgName} on HelpDesk</h2>
+          <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.6; color: #334155;">
+            ${inviterLine} to join <strong>${safeOrgName}</strong> as <strong>${safeRoleName}</strong>.
+          </p>
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 24px 0; border-collapse: separate;">
+            <tr>
+              <td align="center" bgcolor="#2563eb" style="background-color: #2563eb; border-radius: 8px;">
+                <a href="${safeUrl}" target="_blank" style="display: inline-block; padding: 12px 24px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 14px; font-weight: 600; line-height: 20px; color: #ffffff; text-decoration: none; border-radius: 8px; white-space: nowrap;">
+                  Accept Invitation
+                </a>
+              </td>
+            </tr>
+          </table>
+          <p style="margin: 0 0 12px; font-size: 12px; line-height: 1.5; color: #64748b;">
+            Or copy and paste this link into your browser:<br />
+            <a href="${safeUrl}" style="color: #2563eb; word-break: break-all;">${safeUrl}</a>
+          </p>
+          <p style="margin: 0; font-size: 11px; color: #94a3b8; border-top: 1px solid #f1f5f9; padding-top: 14px;">
+            This invitation link expires in 7 days.
+          </p>
+        </div>
       </div>
     `;
   const inviterPlain = params.inviterName
@@ -115,7 +121,7 @@ async function sendInvitationEmail(params: {
     if (connectedMb) {
       try {
         const rawMime = await buildRfc5322Mime({
-          fromName: connectedMb.mailboxName || params.orgName,
+          fromName: "HelpDesk",
           fromEmail: connectedMb.mailboxEmail,
           to: [params.recipientEmail],
           subject,

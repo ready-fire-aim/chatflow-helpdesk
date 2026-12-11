@@ -83,6 +83,13 @@ export async function executeQueuedJob(
       await processHelpScoutImportStep(payload as never);
       return;
     }
+    case QUEUE_NAMES.MIGRATION_RELINK: {
+      const { processHelpScoutRelinkStep } = await import(
+        "@/lib/migration/helpscout/relink-runner"
+      );
+      await processHelpScoutRelinkStep(payload as never);
+      return;
+    }
     default:
       console.warn(`[d1-queue] Unknown queue '${queueName}', skipping.`);
   }

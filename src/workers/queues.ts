@@ -9,6 +9,7 @@ export const QUEUE_NAMES = {
   NOTIFICATIONS_DISPATCH: "notifications.dispatch",
   REPORTS_SNAPSHOT: "reports.snapshot",
   MIGRATION_IMPORT: "migration.import",
+  MIGRATION_RELINK: "migration.relink",
   MAILBOX_CLEAR_HISTORY: "mailbox.clear_history",
 } as const;
 
@@ -69,6 +70,12 @@ export const QUEUE_OPTIONS = {
     expireInSeconds: 900,
   },
   [QUEUE_NAMES.MIGRATION_IMPORT]: {
+    retryLimit: 5,
+    retryBackoff: true,
+    retryDelay: 30,
+    expireInSeconds: 1800,
+  },
+  [QUEUE_NAMES.MIGRATION_RELINK]: {
     retryLimit: 5,
     retryBackoff: true,
     retryDelay: 30,

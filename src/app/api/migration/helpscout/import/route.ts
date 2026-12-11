@@ -10,6 +10,7 @@ import {
   nudgeHelpScoutImportIfPending,
   startBackgroundHelpScoutImport,
 } from "@/lib/migration/helpscout/background-runner";
+import { isHelpScoutRelinkRunning } from "@/lib/migration/helpscout/relink-runner";
 
 export async function GET() {
   try {
@@ -118,7 +119,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Prevent duplicate concurrent imports for the same workspace
+    // Prevent concurrent relink or duplicate concurrent imports for the same workspace
+    if (await isHelpScoutRelinkRunning(orgId)) {
+      return NextResponse.json(
+        {
+          error:
+            "A Help Scout team assignment re-link is currently running. Wait for it to finish before starting an import.",
+        },
+        { status: 409 }
+      );
+    }
+
     if (await isHelpScoutImportRunning(orgId)) {
       const [runningJob] = await publicDb
         .select()

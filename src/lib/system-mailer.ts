@@ -12,6 +12,18 @@ export interface SystemEmailOptions {
   text: string;
 }
 
+function renderEmailCtaButton(safeUrl: string, safeLabel: string): string {
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin: 24px 0; border-collapse: separate;">
+  <tr>
+    <td align="center" bgcolor="#2563eb" style="background-color: #2563eb; border-radius: 8px;">
+      <a href="${safeUrl}" target="_blank" style="display: inline-block; padding: 12px 24px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 14px; font-weight: 600; line-height: 20px; color: #ffffff; text-decoration: none; border-radius: 8px; white-space: nowrap;">
+        ${safeLabel}
+      </a>
+    </td>
+  </tr>
+</table>`;
+}
+
 function escapeHtml(input: string): string {
   return input
     .replace(/&/g, "&amp;")
@@ -45,12 +57,14 @@ async function findFallbackConnectedMailbox() {
  * Resolves the configured system sender address for Resend HTTPS emails.
  */
 export function getSystemEmailFromAddress(): string {
-  return (
+  const raw =
     getEnvVar("RESEND_FROM") ||
     getEnvVar("SYSTEM_FROM_EMAIL") ||
     getEnvVar("SMTP_FROM") ||
-    "HelpDesk <onboarding@resend.dev>"
-  );
+    "HelpDesk <onboarding@resend.dev>";
+  const angleMatch = raw.match(/<([^>]+)>/);
+  const email = (angleMatch ? angleMatch[1] : raw).trim();
+  return email ? `HelpDesk <${email}>` : "HelpDesk <onboarding@resend.dev>";
 }
 
 /**
@@ -110,7 +124,7 @@ export async function sendSystemEmail(options: SystemEmailOptions): Promise<void
   }
 
   const rawMime = await buildRfc5322Mime({
-    fromName: fallbackMailbox.name || "HelpDesk",
+    fromName: "HelpDesk",
     fromEmail: fallbackMailbox.email,
     to: [options.to],
     subject: options.subject,
@@ -131,7 +145,7 @@ export async function sendPasswordResetEmail(params: {
   resetUrl: string;
   expiresInMinutes: number;
 }): Promise<void> {
-  const appName = getEnvVar("NEXT_PUBLIC_APP_NAME", "HelpDesk");
+  const appName = "HelpDesk";
   const greetingName = params.name?.trim()
     ? ` ${escapeHtml(params.name.trim())}`
     : "";
@@ -152,17 +166,13 @@ export async function sendPasswordResetEmail(params: {
   ].join("\n");
 
   const html = `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; color: #0f172a;">
-      <div style="border: 1px solid #e2e8f0; border-radius: 12px; padding: 28px; background: #ffffff;">
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; width: 100%; max-width: 520px; box-sizing: border-box; margin: 0 auto; padding: 16px; color: #0f172a;">
+      <div style="border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; background: #ffffff;">
         <h2 style="margin: 0 0 12px; font-size: 18px; color: #0f172a;">Reset your ${safeAppName} password</h2>
         <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.6; color: #334155;">
           Hi${greetingName}, we received a request to reset your password. Click the button below to choose a new password.
         </p>
-        <div style="margin: 24px 0;">
-          <a href="${safeUrl}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; font-weight: 600; font-size: 14px; padding: 11px 20px; border-radius: 8px;">
-            Reset Password
-          </a>
-        </div>
+        ${renderEmailCtaButton(safeUrl, "Reset Password")}
         <p style="margin: 0 0 12px; font-size: 12px; line-height: 1.5; color: #64748b;">
           This link expires in ${params.expiresInMinutes} minutes and can only be used once. If the button doesn't work, copy and paste this URL into your browser:
         </p>
@@ -193,7 +203,7 @@ export async function sendMailboxConnectEmail(params: {
   requestedByName?: string | null;
   expiresInHours?: number;
 }): Promise<void> {
-  const appName = getEnvVar("NEXT_PUBLIC_APP_NAME", "HelpDesk");
+  const appName = "HelpDesk";
   const ttlHours = params.expiresInHours ?? 24;
   const safeMailbox = escapeHtml(params.mailboxName);
   const safeOrg = escapeHtml(params.organizationName);
@@ -215,17 +225,13 @@ export async function sendMailboxConnectEmail(params: {
   ].join("\n");
 
   const html = `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 540px; margin: 0 auto; padding: 24px; color: #0f172a;">
-      <div style="border: 1px solid #e2e8f0; border-radius: 12px; padding: 28px; background: #ffffff;">
-        <h2 style="margin: 0 0 10px; font-size: 18px; color: #0f172a;">Authorize Mailbox Connection</h2>
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; width: 100%; max-width: 540px; box-sizing: border-box; margin: 0 auto; padding: 16px; color: #0f172a;">
+      <div style="border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; background: #ffffff;">
+        <h2 style="margin: 0 0 10px; font-size: 18px; line-height: 1.35; color: #0f172a;">Authorize Mailbox Connection</h2>
         <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.6; color: #334155;">
           <strong>${safeRequester}</strong> wants to connect <strong>${safeMailbox}</strong> (${escapeHtml(params.to)}) to <strong>${safeOrg}</strong> via <strong>${safeProvider}</strong>.
         </p>
-        <div style="margin: 22px 0;">
-          <a href="${safeUrl}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; font-weight: 600; font-size: 14px; padding: 11px 20px; border-radius: 8px;">
-            Authorize ${safeProvider}
-          </a>
-        </div>
+        ${renderEmailCtaButton(safeUrl, "Authorize Mailbox")}
         <p style="margin: 0 0 10px; font-size: 12px; line-height: 1.5; color: #64748b;">
           Open the link in whichever browser profile is signed into <strong>${escapeHtml(params.to)}</strong>. No HelpDesk login is required for that browser profile.
         </p>

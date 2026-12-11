@@ -342,6 +342,24 @@ export default function SettingsPage() {
   } | null>(null);
   const [hsImportResult, setHsImportResult] = React.useState<string | null>(null);
   const [hsPausedNotice, setHsPausedNotice] = React.useState<string | null>(null);
+  const [hsRelinkStats, setHsRelinkStats] = React.useState<{
+    unassignedImportedCount: number;
+    activeMembersCount: number;
+    pendingInvitesCount: number;
+  } | null>(null);
+  const [hsIsRelinking, setHsIsRelinking] = React.useState(false);
+  const [hsIsStartingRelink, setHsIsStartingRelink] = React.useState(false);
+  const [hsActiveRelinkJobId, setHsActiveRelinkJobId] = React.useState<string | null>(null);
+  const [hsIsPausingRelink, setHsIsPausingRelink] = React.useState(false);
+  const [hsRelinkSyncTags, setHsRelinkSyncTags] = React.useState(false);
+  const [hsRelinkOverwriteAssignees, setHsRelinkOverwriteAssignees] = React.useState(false);
+  const [hsRelinkProgress, setHsRelinkProgress] = React.useState<{
+    percent: number;
+    message: string;
+  } | null>(null);
+  const [hsRelinkPausedNotice, setHsRelinkPausedNotice] = React.useState<string | null>(null);
+  const [hsRelinkResult, setHsRelinkResult] = React.useState<string | null>(null);
+  const [hsRelinkError, setHsRelinkError] = React.useState<string | null>(null);
 
   const handleDisconnectMailboxRow = async (
     id: string,
@@ -1277,10 +1295,11 @@ export default function SettingsPage() {
   const loadHelpScoutSettings = React.useCallback(async () => {
     setHsIsLoadingSettings(true);
     try {
-      const [res, purgeRes, jobRes] = await Promise.all([
+      const [res, purgeRes, jobRes, relinkRes] = await Promise.all([
         fetch("/api/migration/helpscout/settings"),
         fetch("/api/migration/helpscout/purge"),
         fetch("/api/migration/helpscout/import", { cache: "no-store" }),
+        fetch("/api/migration/helpscout/relink", { cache: "no-store" }),
       ]);
       if (res.ok) {
         const data = await res.json();
@@ -1317,6 +1336,36 @@ export default function SettingsPage() {
           setHsPausedNotice(
             job.progress?.message ||
               "Previous import was paused. Click Import into Database to resume safely without duplicates."
+          );
+        }
+      }
+      if (relinkRes.ok) {
+        const relinkData = await relinkRes.json();
+        if (relinkData?.stats) {
+          setHsRelinkStats(relinkData.stats);
+        }
+        const relinkJob = relinkData?.job;
+        if (relinkJob?.status === "running") {
+          setHsActiveRelinkJobId(relinkJob.id || null);
+          setHsIsRelinking(true);
+          setHsIsPausingRelink(false);
+          setHsRelinkError(null);
+          setHsRelinkPausedNotice(null);
+          setHsRelinkResult(null);
+          setHsRelinkProgress({
+            percent: relinkJob.progress?.percent ?? 5,
+            message:
+              relinkJob.progress?.message ||
+              "Help Scout team assignment re-link is running in background...",
+          });
+        } else if (relinkJob?.status === "paused") {
+          setHsActiveRelinkJobId(null);
+          setHsIsRelinking(false);
+          setHsIsPausingRelink(false);
+          setHsRelinkProgress(null);
+          setHsRelinkPausedNotice(
+            relinkJob.progress?.message ||
+              "Previous re-link was paused. Click Re-link Team Assignments to run again safely."
           );
         }
       }
@@ -1388,6 +1437,81 @@ export default function SettingsPage() {
       clearInterval(timer);
     };
   }, [hsIsImporting, activeTab, loadHelpScoutSettings]);
+
+  React.useEffect(() => {
+    if (!hsIsRelinking || activeTab !== "migration") return;
+
+    let cancelled = false;
+    const pollRelinkJob = async () => {
+      try {
+        const res = await fetch("/api/migration/helpscout/relink", {
+          cache: "no-store",
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        if (data?.stats && !cancelled) {
+          setHsRelinkStats(data.stats);
+        }
+        const job = data?.job;
+        if (!job || cancelled) return;
+        if (hsActiveRelinkJobId && job.id !== hsActiveRelinkJobId) return;
+
+        if (job.status === "running") {
+          setHsRelinkProgress({
+            percent: job.progress?.percent ?? 5,
+            message:
+              job.progress?.message ||
+              "Re-linking Help Scout team assignments in background...",
+          });
+        } else if (job.status === "completed") {
+          setHsIsRelinking(false);
+          setHsIsStartingRelink(false);
+          setHsActiveRelinkJobId(null);
+          setHsIsPausingRelink(false);
+          setHsRelinkProgress(null);
+          setHsRelinkPausedNotice(null);
+          setHsRelinkResult(
+            job.progress?.summaryMessage ||
+              job.progress?.message ||
+              "Help Scout team assignments re-linked cleanly."
+          );
+          loadHelpScoutSettings();
+          window.dispatchEvent(new CustomEvent("inbox:refresh-counts"));
+        } else if (job.status === "paused") {
+          setHsIsRelinking(false);
+          setHsIsStartingRelink(false);
+          setHsActiveRelinkJobId(null);
+          setHsIsPausingRelink(false);
+          setHsRelinkProgress(null);
+          setHsRelinkPausedNotice(
+            job.progress?.message ||
+              "Re-link paused. Click Re-link Team Assignments to run again safely."
+          );
+          loadHelpScoutSettings();
+        } else if (job.status === "failed") {
+          setHsIsRelinking(false);
+          setHsIsStartingRelink(false);
+          setHsActiveRelinkJobId(null);
+          setHsIsPausingRelink(false);
+          setHsRelinkProgress(null);
+          setHsRelinkError(
+            job.progress?.message ||
+              job.errorLog?.[0] ||
+              "Help Scout team assignment re-link failed."
+          );
+          loadHelpScoutSettings();
+        }
+      } catch {
+        // Ignore transient network hiccups while background re-link runs
+      }
+    };
+
+    const timer = setInterval(pollRelinkJob, 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [hsIsRelinking, hsActiveRelinkJobId, activeTab, loadHelpScoutSettings]);
 
   React.useEffect(() => {
     if (!hsConnectionData?.mailboxes?.length || liveMailboxes.length === 0) return;
@@ -4729,6 +4853,7 @@ export default function SettingsPage() {
                           size="sm"
                           disabled={
                             hsIsImporting ||
+                            hsIsRelinking ||
                             !hsAppId.trim() ||
                             !hsAppSecret.trim() ||
                             Object.values(hsMailboxMappings).filter(Boolean).length === 0
@@ -4855,12 +4980,237 @@ export default function SettingsPage() {
                 </div>
               )}
 
-              {/* Card 4: Reset & Purge Imported Records */}
+              {/* Card 4: Re-link Team Assignments (No Re-Import Needed) */}
+              <div className="rounded-xl border border-indigo-200 bg-white p-5 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-100 pb-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">
+                      4. Re-link Team Assignments (No Re-Import Needed)
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      After invited teammates accept their HelpDesk invitations, re-link already-imported tickets, agent replies, and internal note @mentions by email without duplicating data.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {hsRelinkStats && (
+                      <>
+                        <Badge variant="outline" className="border-indigo-200 text-indigo-800 bg-indigo-50">
+                          {hsRelinkStats.activeMembersCount} active member{hsRelinkStats.activeMembersCount === 1 ? "" : "s"}
+                        </Badge>
+                        {hsRelinkStats.pendingInvitesCount > 0 && (
+                          <Badge variant="outline" className="border-amber-200 text-amber-800 bg-amber-50">
+                            {hsRelinkStats.pendingInvitesCount} pending invite{hsRelinkStats.pendingInvitesCount === 1 ? "" : "s"}
+                          </Badge>
+                        )}
+                        <Badge variant="outline" className="border-slate-200 text-slate-700 bg-slate-50">
+                          {hsRelinkStats.unassignedImportedCount.toLocaleString()} unassigned open/pending
+                        </Badge>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-3 text-xs text-indigo-950 space-y-2">
+                  <p>
+                    Teammates must use the <strong>same email address</strong> in HelpDesk as in Help Scout and accept their invitation first. Re-linking never duplicates tickets, threads, or attachments and never sends outbound emails.
+                  </p>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3 pt-1">
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={hsRelinkSyncTags}
+                        onChange={(e) => setHsRelinkSyncTags(e.target.checked)}
+                        disabled={hsIsRelinking}
+                        className="rounded border-slate-300"
+                      />
+                      <span>
+                        Also sync missing Help Scout tags{" "}
+                        <span className="text-slate-500">(adds missing tags only; never removes existing HelpDesk tags)</span>
+                      </span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={hsRelinkOverwriteAssignees}
+                        onChange={(e) =>
+                          setHsRelinkOverwriteAssignees(e.target.checked)
+                        }
+                        disabled={hsIsRelinking}
+                        className="rounded border-slate-300"
+                      />
+                      <span>Overwrite existing HelpDesk assignees</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs text-slate-500">
+                    {hsExistingImportedCount === 0
+                      ? "Import Help Scout conversations first before running assignment re-link."
+                      : !hsAppId.trim() || !hsAppSecret.trim()
+                        ? "Enter & save Help Scout App ID and App Secret above to run re-link."
+                        : `Ready to scan ${hsExistingImportedCount.toLocaleString()} imported ticket(s) against ${hsRelinkStats?.activeMembersCount ?? 0} active team member(s).`}
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      size="sm"
+                      disabled={
+                        hsIsStartingRelink ||
+                        hsIsRelinking ||
+                        hsIsImporting ||
+                        hsExistingImportedCount === 0 ||
+                        !hsAppId.trim() ||
+                        !hsAppSecret.trim()
+                      }
+                      className="bg-indigo-600 hover:bg-indigo-700 text-white"
+                      onClick={async () => {
+                        setHsIsStartingRelink(true);
+                        setHsIsPausingRelink(false);
+                        setHsRelinkError(null);
+                        setHsRelinkPausedNotice(null);
+                        setHsRelinkResult(null);
+                        setHsRelinkProgress({
+                          percent: 2,
+                          message: "Starting background Help Scout team assignment re-link...",
+                        });
+                        try {
+                          const mappedHsIds = Object.entries(hsMailboxMappings)
+                            .filter(([, localId]) => Boolean(localId))
+                            .map(([hsId]) => hsId);
+                          const res = await fetch("/api/migration/helpscout/relink", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              appId: hsAppId,
+                              appSecret: hsAppSecret,
+                              hsMailboxIds:
+                                mappedHsIds.length > 0 ? mappedHsIds : undefined,
+                              syncMissingTags: hsRelinkSyncTags,
+                              overwriteExistingAssignees: hsRelinkOverwriteAssignees,
+                            }),
+                          });
+                          const data = await res.json().catch(() => ({}));
+                          if (!res.ok) {
+                            throw new Error(
+                              data.error || "Failed to start team assignment re-link."
+                            );
+                          }
+                          const job = data?.job;
+                          if (job?.status === "completed") {
+                            setHsActiveRelinkJobId(null);
+                            setHsIsRelinking(false);
+                            setHsRelinkProgress(null);
+                            setHsRelinkResult(
+                              job.progress?.summaryMessage ||
+                                job.progress?.message ||
+                                "Help Scout team assignments re-linked cleanly."
+                            );
+                            loadHelpScoutSettings();
+                          } else {
+                            setHsActiveRelinkJobId(job?.id || null);
+                            setHsRelinkProgress({
+                              percent: job?.progress?.percent ?? 2,
+                              message:
+                                job?.progress?.message ||
+                                "Background team assignment re-link running on Cloudflare...",
+                            });
+                            setHsIsRelinking(true);
+                          }
+                        } catch (err: any) {
+                          setHsRelinkError(
+                            err?.message || "Failed to start team assignment re-link."
+                          );
+                          setHsRelinkProgress(null);
+                          setHsActiveRelinkJobId(null);
+                          setHsIsRelinking(false);
+                        } finally {
+                          setHsIsStartingRelink(false);
+                        }
+                      }}
+                    >
+                      {hsIsStartingRelink || hsIsRelinking ? (
+                        <>
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                          Re-linking in Background...
+                        </>
+                      ) : (
+                        <>
+                          <Users className="h-3.5 w-3.5 mr-1.5" />
+                          Re-link Team Assignments
+                        </>
+                      )}
+                    </Button>
+                    {hsIsRelinking && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={hsIsPausingRelink}
+                        className="border-amber-300 text-amber-800 hover:bg-amber-50"
+                        onClick={async () => {
+                          setHsIsPausingRelink(true);
+                          try {
+                            await fetch("/api/migration/helpscout/relink", {
+                              method: "DELETE",
+                            });
+                          } catch {
+                            setHsIsPausingRelink(false);
+                          }
+                        }}
+                      >
+                        {hsIsPausingRelink ? "Pausing..." : "Pause"}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {(hsIsStartingRelink || hsIsRelinking) && hsRelinkProgress && (
+                  <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between text-xs text-indigo-950 font-medium gap-3">
+                      <span>{hsRelinkProgress.message}</span>
+                      <span className="font-bold shrink-0">{hsRelinkProgress.percent}%</span>
+                    </div>
+                    <div className="w-full bg-indigo-200/60 rounded-full h-2 overflow-hidden">
+                      <div
+                        className="bg-indigo-600 h-2 rounded-full transition-all duration-300"
+                        style={{
+                          width: `${Math.min(100, Math.max(5, hsRelinkProgress.percent))}%`,
+                        }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-indigo-800/80">
+                      Running in the background on Cloudflare — you can safely navigate away, refresh, or close this browser tab.
+                    </p>
+                  </div>
+                )}
+
+                {hsRelinkPausedNotice && (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2">
+                    <AlertCircle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>{hsRelinkPausedNotice}</span>
+                  </div>
+                )}
+
+                {hsRelinkResult && (
+                  <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-900 flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                    <span>{hsRelinkResult}</span>
+                  </div>
+                )}
+
+                {hsRelinkError && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 flex items-start gap-2">
+                    <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-red-600" />
+                    <span>{hsRelinkError}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Card 5: Reset & Purge Imported Records */}
               <div className="rounded-xl border border-red-200 bg-white p-5 shadow-xs space-y-3">
                 <div className="flex items-center justify-between border-b border-red-100 pb-3">
                   <div>
                     <h2 className="text-sm font-bold text-slate-900">
-                      4. Reset & Purge Imported Records
+                      5. Reset & Purge Imported Records
                     </h2>
                     <p className="text-xs text-slate-500">
                       Clean up and delete imported test data from your local platform database.
